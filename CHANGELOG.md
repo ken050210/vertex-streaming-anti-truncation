@@ -2,6 +2,10 @@
 
 [中文](CHANGELOG.zh-CN.md) | English
 
+## SillyTavern 0.21.1
+
+- Fixed input encoding when Izumi 1029 moves the player's input into the previous assistant message after Tavern has marked the chat history. Both the first send and regeneration now encode the moved Advice text in the chat-floor and preset-excluding scopes.
+
 ## SillyTavern 0.21.0
 
 - The patched Tavern can encode the current input, user and assistant history sent to the model, and database tables, indexes and recalled summaries injected into the request. Fixed a pre-send error when this scope was selected without the database extension loaded.

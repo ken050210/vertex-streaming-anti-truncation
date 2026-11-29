@@ -23,6 +23,35 @@ test("chat-floor encoding follows surviving source marks through reorder, trim a
   assert.equal(receipt[0].matchedMessages, 2);
 });
 
+for (const scope of ["chat", "except-preset"]) {
+  test(`late Izumi Advice is encoded on first send and regeneration (${scope})`, async () => {
+    const action = "推门", replacement = "继续", moved = `<advice>${action}</advice>\n开场`;
+    const chat = [{ is_user: false, mes: "开场" }, { is_user: true, mes: action }, { is_user: false, mes: "旧楼" }];
+    const bridge = { presetVersion: 1 };
+    installChatFloorInput(bridge, { settings: () => ({ unicodeInput: "unicode-" + scope }), context: () => ({ chat }), report() {} });
+    function build() {
+      const messages = chat.map(row => ({ role: row.is_user ? "user" : "assistant", content: row.mes }));
+      bridge.bind(messages, messages.map((_, floor) => ({ floor })));
+      return { chat_completion_source: "vertexai", messages };
+    }
+    const first = build();
+    chat[0].mes = first.messages[0].content = moved;
+    chat[1].mes = first.messages[1].content = replacement;
+    chat[1].extra = { izumi_advice: { version: 1, text: action, replacementText: replacement, assistantId: 0 } };
+    // Reusing another floor's index does not transfer its provenance.
+    chat[2] = { is_user: false, mes: "换楼" };
+    first.messages[2].content = chat[2].mes;
+    const retry = build();
+    for (const body of [first, retry]) {
+      await bridge.apply(body);
+      assert.equal(body.messages[0].content, "<advice>⟦U:63A8 95E8⟧</advice>\n⟦U:5F00 573A⟧");
+      assert.equal(body.messages[1].content, scope === "chat" ? "⟦U:7EE7 7EED⟧" : replacement);
+    }
+    assert.equal(first.messages[2].content, "换楼");
+    assert.equal(chat[0].mes, moved);
+  });
+}
+
 test("stored Izumi floors and Meow's final sync preserve the source of the player's action", async t => {
   const action = "推开木门", recorded = "<advice>" + action + "</advice>\n开场";
   const host = {}, api = { chat: [{ is_user: false, mes: recorded }, { is_user: true, mes: action }] };

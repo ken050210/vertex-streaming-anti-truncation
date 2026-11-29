@@ -13,6 +13,12 @@ const generation = Symbol("activated database entries");
 const native = Symbol("Tavern prompt source");
 const textShape = content => typeof content === "string" ? content : JSON.stringify(content);
 
+// Izumi may commit its Advice transfer after bind(). Only the originally bound
+// chat row can confirm that its updated text belongs to this outgoing message.
+function matchesStoredFloor(source, content, chat) {
+  return source && (content === source.saved || (chat[source.number] === source.row && content === source.row.mes));
+}
+
 // Group rows in the same order as Tavern's before/after/depth world-info slots.
 // Keeping ordinary entries in the group disambiguates even byte-identical neighbors.
 function databaseGroups(owns, captureWorld) {
@@ -84,7 +90,7 @@ export function installChatFloorInput(bridge, { settings, context, report, onEnc
       if (records[index]?.database?.length) message[database] = { content: message.content, ranges: records[index].database };
       const floor = Number.isInteger(number) && chat[number];
       if (!floor || floor.is_system || message.role !== (floor.is_user ? "user" : "assistant") || !message.content) return;
-      message[source] = { number, role: message.role, content: textShape(message.content), saved: floor.mes };
+      message[source] = { number, row: floor, role: message.role, content: textShape(message.content), saved: floor.mes };
     });
   };
   bridge.apply = async (body, signal, beforeBudget) => {
@@ -112,7 +118,7 @@ export function installChatFloorInput(bridge, { settings, context, report, onEnc
         if (advice?.version === 1 && Number.isInteger(advice.assistantId) && advice.text !== advice.replacementText &&
             message.content === advice.replacementText) { excluded++; return; }
         if ((!origin && !fromBudget) || origin && (origin.role !== message.role ||
-            origin.content !== textShape(message.content) && !(floor?.saved === message.content && !origin.protected))) { unknown++; return; }
+            origin.content !== textShape(message.content) && (origin.protected || !matchesStoredFloor(floor, message.content, chat)))) { unknown++; return; }
         const protect = origin?.protected;
         if (protect?.length) {
           const parts = typeof message.content === "string" ? allowedText(message.content, protect) : [];
@@ -135,8 +141,7 @@ export function installChatFloorInput(bridge, { settings, context, report, onEnc
       }
       const original = message?.[source];
       if (!original || original.role !== message.role) return;
-      // Izumi restores the stored floor (including the player's advice) after assembly.
-      if (original.content !== textShape(message.content) && message.content !== original.saved) return;
+      if (original.content !== textShape(message.content) && !matchesStoredFloor(original, message.content, chat)) return;
       floors.push({ index, part: messages.push(message) - 1 });
     });
     try {
