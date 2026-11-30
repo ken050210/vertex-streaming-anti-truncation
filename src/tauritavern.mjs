@@ -8,6 +8,7 @@ import { capGemini4Output, outputLimitHeaders } from "./gemini4.mjs";
 import { completedSillyTavernResponse, toSillyTavernStream } from "./sillytavern.mjs";
 import { createSseParser, googleErrorDetail, isObject, protocolError, sseData, transformSse, upstreamMessage } from "./wire.mjs";
 import { BODY_LIMIT } from "../integrations/sillytavern/shared.js";
+import { requestLocations, validVertexLocation } from "./vertex-locations.mjs";
 
 // TauriTavern replaces SillyTavern's Node server with a Rust backend, so no
 // server plugin can run there. The UI extension does the whole job in the
@@ -50,7 +51,7 @@ export function prepareTauriTavernRequest(body, mode, tagStop, transportToolName
 // TT's buildErrorStreamChunk wraps failures as one text part with its localized
 // API Error label, index 0, and no Google metadata or finish reason.
 const only = (value, ...allowed) => isObject(value) && Object.keys(value).every(key => allowed.includes(key));
-function tauriErrorFrame(parsed, structuredReply) {
+function tauriErrorText(parsed) {
   if (!only(parsed, "candidates") || parsed.candidates?.length !== 1) return;
   const candidate = parsed.candidates[0];
   if (!only(candidate, "index", "content") || candidate.index !== 0 ||
@@ -61,13 +62,72 @@ function tauriErrorFrame(parsed, structuredReply) {
     const label = globalThis.SillyTavern?.i18n?.translate?.("API Error", "API Error");
     if (!label || !part.text.startsWith(`[${label}]`)) return;
   }
-  if (!structuredReply) return { candidates: [{ ...candidate, finishReason: "STOP" }] };
+  return part.text;
+}
+
+function tauriErrorStatus(text) {
+  const diagnostic = text.slice(text.indexOf("]") + 1).trimStart();
+  const match = /^(?:HTTP\s+|(?:Google )?Vertex AI endpoint failed with status\s+)([45]\d{2})\b/i.exec(diagnostic);
+  return match ? Number(match[1]) : undefined;
+}
+
+function tauriErrorFrame(parsed, structuredReply) {
+  const text = tauriErrorText(parsed);
+  if (!text) return;
+  if (!structuredReply) return { candidates: [{ ...parsed.candidates[0], finishReason: "STOP" }] };
   // A synthetic STOP would make the preset validate a tool call that never
   // arrived. Some TT diagnostics name the HTTP status; others only have text.
-  const diagnostic = part.text.slice(part.text.indexOf("]") + 1).trimStart();
-  const match = /^(?:HTTP\s+|(?:Google )?Vertex AI endpoint failed with status\s+)([45]\d{2})\b/i.exec(diagnostic);
-  const status = match ? Number(match[1]) : undefined;
-  throw Object.assign(protocolError("upstream_stream_error"), { status, upstreamBody: { error: { code: status, message: part.text } } });
+  const status = tauriErrorStatus(text);
+  throw Object.assign(protocolError("upstream_stream_error"), { status, upstreamBody: { error: { code: status, message: text } } });
+}
+
+// TT represents an upstream rejection as HTTP 200 followed by a localized SSE
+// frame. Commit to the region as soon as any other data event arrives.
+async function initialTauriStatus(response) {
+  if (response.status !== 200 || !response.body || response.headers.get("content-type")?.includes("application/json")) return response.status;
+  const reader = response.clone().body.getReader();
+  let status;
+  const parser = createSseParser(({ data }) => {
+    if (!data) return;
+    status = response.status;
+    let parsed;
+    try { parsed = JSON.parse(data); } catch { return false; }
+    const text = tauriErrorText(parsed);
+    if (text) status = tauriErrorStatus(text) ?? status;
+    return false;
+  });
+  try {
+    while (status === undefined) {
+      const { done, value } = await reader.read();
+      if (done) { parser.finish(); break; }
+      parser.push(value);
+    }
+    return status ?? response.status;
+  } finally {
+    void reader.cancel().catch(() => {});
+  }
+}
+
+export async function sendTauriRegions(body, configured, send, signal) {
+  const fallbackLocations = [...new Set(configured.filter(validVertexLocation))].slice(0, 2);
+  const locations = requestLocations({ location: body.vertexai_region || "us-central1", fallbackLocations, regionFallbackEnabled: true }, body.model);
+  const attempts = [];
+  for (const location of locations) {
+    signal?.throwIfAborted();
+    const response = await send(JSON.stringify({ ...body, vertexai_region: location }));
+    const status = await initialTauriStatus(response);
+    attempts.push(location + "=" + status);
+    if (status !== 429 || location === locations.at(-1)) return { response, attempts: attempts.join(",") };
+    void response.body?.cancel().catch(() => {});
+    const after = response.headers.get("retry-after") ?? "";
+    const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+    await new Promise((resolve, reject) => {
+      signal?.throwIfAborted();
+      const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, Math.min(2147483647, Math.max(1000, wait || 0)));
+      function abort() { clearTimeout(timer); reject(signal.reason); }
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
 }
 
 function normalizeTauriStream(response, normalizeError) {

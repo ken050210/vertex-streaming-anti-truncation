@@ -15,7 +15,7 @@ import { backendFinding, probeBackend } from "./backend-status.js";
 // TauriTavern has no Node server to host the plugin, so the extension shapes the
 // request and restores the reply itself. Rendering text as images needs the server.
 const tauri = window.__TAURITAVERN__ ? await import("../../src/tauritavern.mjs") : null;
-const direct = tauri && { prepare: tauri.prepareTauriTavernRequest, restore: tauri.restoreTauriTavernResponse };
+const direct = tauri && { prepare: tauri.prepareTauriTavernRequest, restore: tauri.restoreTauriTavernResponse, sendRegions: tauri.sendTauriRegions };
 const context = SillyTavern.getContext();
 const chatFloorBridge = globalThis[Symbol.for("vertex.chatFloorInput.v1")];
 let floorReceipt;
@@ -311,7 +311,7 @@ function mount() {
   mountInputEncoding(panel, saved);
   mountTransportOptions(panel, select, saved, payGoInstalled);
   const regionPanel = panel.querySelector("#vertex_region_options");
-  regionPanel.hidden = Boolean(direct || payGoInstalled);
+  regionPanel.hidden = Boolean(payGoInstalled);
   if (!regionPanel.hidden) {
     const field = id => document.getElementById(id);
     addRegionSuggestions(field("vertexai_region_suggestions"));
@@ -324,6 +324,7 @@ function mount() {
       const region = field("vertexai_region")?.value.trim() || "us-central1";
       const reason = field("vertexai_auth_mode")?.value !== "full" || (field("vertexai_service_tier")?.value || "standard") !== "standard"
         ? "跨区域重试适用于完整服务账号和 Standard。"
+        : direct && select.value === "off" ? "请先启用抗截断传输。"
         : select.value === "off" && !["all", "current-turn"].includes(settings().imageInput) ? "启用抗截断传输或图片输入后，由插件直连 Vertex。" : "";
       editor.setContext(region, supportedVertexLocations(model), reason);
     };

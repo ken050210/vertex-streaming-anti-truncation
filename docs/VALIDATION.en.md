@@ -2,6 +2,10 @@
 
 [中文](VALIDATION.md) | English
 
+## SillyTavern 0.22.0 (2026-11-30)
+
+An isolated Windows TT desktop client loaded the packaged UI extension. The Vertex panel saved buffered mode with US as the primary region and global as the fallback. After a reload, the generation API received a short prompt and a controlled initial TT 429 stream event. TT's native backend then sent one live Gemini 4 Carbon request to global. The client received `TT_REGION_OK` and recorded `us=429,global=200`. Streaming, two consecutive rate limits, cancellation during backoff and a late stream error used synthetic responses. Mobile was not exercised.
+
 ## Gateway 0.22.0 / SillyTavern 0.17.1 (2026-11-17)
 
 Loopback HTTP tests cover Meow fallback and explicit tool policies, recent-floor matching, cutoff metering and long decode. The fixture sends the visible cutoff before releasing its metering tail. Clients receive final usage only when requested. When the 250 ms wait expires without a final receipt, interim counts stay out of the cost log. [Gateway tests](../test/gateway.test.mjs) · [Cutoff tests](../test/tucao-stop.test.mjs)

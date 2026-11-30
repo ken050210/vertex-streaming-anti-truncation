@@ -10,7 +10,7 @@ import { CLIENT_HEADER, clientHeader, DIAGNOSTIC_HEADER } from "./diagnostic-fie
 import { observeDelivery } from "./diagnostic-stream.js";
 export const PLUGIN_ID = "vertex-anti-truncation";
 export const tavernDefaultsToGlobal = model => /^gemini-4-(carbon|neon|hydrogen)$/.test(model);
-export const PLUGIN_VERSION = "0.21.1";
+export const PLUGIN_VERSION = "0.22.0";
 // The oldest server plugin that understands every request this extension may
 // send (Continue arrived in 0.3.1). SillyTavern updates a Git-installed server
 // plugin on start but not the extension, so a newer server is common.
@@ -213,17 +213,17 @@ export function createFetchInterceptor(originalFetch, { origin, getMode, getUnic
     if (imageOnlyBypass) reason = null;
     const regionFields = {};
     let needsRegionBackend = false;
-    if (!reason && !direct && !payGo && body.vertexai_auth_mode === "full" && (body.vertexai_service_tier || "standard") === "standard") {
+    if (!reason && !payGo && body.vertexai_auth_mode === "full" && (body.vertexai_service_tier || "standard") === "standard") {
       const regions = getRegions(body.model), fallback = regions.regionFallbackEnabled === true;
       // Some Tavern requests omit the region or replace the selected region with the model's default.
       const missingOrDefault = !body.vertexai_region || (body.vertexai_region === "global" && tavernDefaultsToGlobal(body.model));
-      if (missingOrDefault && regions.preferred && (fallback || isMultiRegion(regions.preferred))) {
+      if (missingOrDefault && regions.preferred && (fallback || (!direct && isMultiRegion(regions.preferred)))) {
         regionFields.vertexai_region = regions.preferred;
       }
       if (fallback) regionFields.vertex_fallback_locations = regions.fallbackLocations;
       const effective = regionFields.vertexai_region ?? body.vertexai_region;
       const multi = isMultiRegion(effective);
-      needsRegionBackend = fallback || multi;
+      needsRegionBackend = !direct && (fallback || multi);
       if (trace) {
         const region = value => !value ? "未指定" : validVertexLocation(value) ? value : "格式无效";
         const locations = regions.fallbackLocations ?? [];
@@ -246,7 +246,7 @@ export function createFetchInterceptor(originalFetch, { origin, getMode, getUnic
     // own request here and restores the reply below.
     let prepared;
     if (direct && !reason) {
-      try { prepared = direct.prepare(body, mode, tagStop, transportToolName, meowCompat); }
+      try { prepared = direct.prepare(regionFields.vertexai_region ? { ...body, vertexai_region: regionFields.vertexai_region } : body, mode, tagStop, transportToolName, meowCompat); }
       catch (error) { onStatus({ error: error.code || "invalid_request", message: error.message }); throw error; }
       prepared.waitForStopUsage = waitForStopUsage;
       reason = prepared.bypass ?? null;
@@ -304,8 +304,7 @@ export function createFetchInterceptor(originalFetch, { origin, getMode, getUnic
       headers.set(CLIENT_HEADER, clientHeader(trace.record));
       init = { ...init, headers };
     }
-    let response;
-    try {
+    async function sendPayload(payload) {
       if (input instanceof Request) {
         const source = new Request(input.clone(), init);
         const redirected = new Request(target, {
@@ -313,19 +312,29 @@ export function createFetchInterceptor(originalFetch, { origin, getMode, getUnic
           credentials: source.credentials, cache: source.cache, redirect: source.redirect,
           referrer: source.referrer, referrerPolicy: source.referrerPolicy, mode: source.mode,
         });
-        response = await fetchGeneration(redirected);
-      } else {
-        response = await fetchGeneration(reason || direct ? input : `${PLUGIN_PATH}/generate`, { ...init, body: payload });
+        return fetchGeneration(redirected);
       }
-    } catch (error) { if (!signal?.aborted) onStatus({ error: "network" }); throw error; }
+      return fetchGeneration(reason || direct ? input : `${PLUGIN_PATH}/generate`, { ...init, body: payload });
+    }
+    let response, attempts;
+    try {
+      if (direct && !reason && regionFields.vertex_fallback_locations) {
+        ({ response, attempts } = await direct.sendRegions(prepared.body, regionFields.vertex_fallback_locations, sendPayload, signal));
+      } else response = await sendPayload(payload);
+    } catch (error) { if (!signal?.aborted) onStatus({ error: error.code || "network", message: error.message }); throw error; }
     if (direct && !reason) {
       if (trace) Object.assign(trace.record, { hostStatus: response.status, hostHeadersMs: trace.elapsed() });
-      response = await direct.restore(response, prepared, init?.signal ?? (input instanceof Request ? input.signal : undefined));
+      response = await direct.restore(response, prepared, signal);
+      if (attempts) {
+        const headers = new Headers(response.headers);
+        headers.set("x-vertex-region-attempts", attempts);
+        response = new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+      }
     }
     const applied = Number(response.headers.get("x-gemini-output-tokens-applied"));
     const outputLimit = !reason && applied > 0 ? { requested: Number(response.headers.get("x-gemini-output-tokens-requested")), applied,
       longDecode: response.headers.get("x-gemini-long-decode") === "true" } : null;
-    const regions = !direct && !reason && response.headers.get("x-vertex-region-attempts");
+    const regions = !reason && response.headers.get("x-vertex-region-attempts");
     if (response.ok && !reason && (regions || imageEnabled || body.type === "continue" || outputLimit)) {
       // The plugin reports whether any text was converted; "no-text" was sent as plain text.
       reportTransport({ mode, ...(regions ? { regions } : {}),

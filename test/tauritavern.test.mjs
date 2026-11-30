@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { prepareTauriTavernRequest, restoreTauriTavernResponse } from "../src/tauritavern.mjs";
+import { prepareTauriTavernRequest, restoreTauriTavernResponse, sendTauriRegions } from "../src/tauritavern.mjs";
 import { createFetchInterceptor, GENERATE_PATH } from "../integrations/sillytavern/shared.js";
 import { CONTINUATION_INSTRUCTION } from "../src/anti-truncation.mjs";
 import { sseData } from "../src/wire.mjs";
@@ -12,7 +12,7 @@ import { presetTextTool } from "./fixtures/preset-text-tool.mjs";
 const body = { chat_completion_source: "vertexai", model: "gemini-3.7-flash", stream: true, vertexai_auth_mode: "express",
   vertexai_region: "global", messages: [{ role: "system", content: "规则" }, { role: "user", content: "你好" }], use_sysprompt: true,
   max_tokens: 128, reasoning_effort: "low", include_reasoning: true, stop: ["END"], custom_include_body: "", custom_exclude_body: "" };
-const direct = { prepare: prepareTauriTavernRequest, restore: restoreTauriTavernResponse };
+const direct = { prepare: prepareTauriTavernRequest, restore: restoreTauriTavernResponse, sendRegions: sendTauriRegions };
 // Google's events as TauriTavern's streaming route forwards them, ended by its own [DONE].
 const google = (candidate, extra = {}) => sseData({ candidates: [candidate], modelVersion: "gemini-3.7-flash", responseId: "fixture", ...extra });
 const call = functionCall => google({ content: { role: "model", parts: [{ functionCall }] } });
@@ -42,6 +42,44 @@ function host(wire, calls = []) {
 const intercept = (original, mode, extra = {}) => createFetchInterceptor(original, { origin: "http://tauri.localhost", getMode: () => mode,
   getTagStop: () => ({ tag: "tucao", count: 2 }), ensureBackend: () => assert.fail("TT has no server plugin"), direct, ...extra });
 const send = (wrapped, patch = {}, init = {}) => wrapped(GENERATE_PATH, { method: "POST", headers: { "x-csrf-token": "fixture" }, body: JSON.stringify({ ...body, ...patch }), ...init });
+
+const fallback = { getRegions: () => ({ preferred: "us", regionFallbackEnabled: true, fallbackLocations: ["us", "europe-west2", "eu", "global"] }) };
+const limited = hostText("[API Error]\nGoogle Vertex AI endpoint failed with status 429: RESOURCE_EXHAUSTED");
+test("TT retries an initial host 429 and an HTTP 429 in order, then restores the fallback reply", async () => {
+  const original = host((name, sent) => sent.vertexai_region === "us" ? new Response(limited + done)
+    : sent.vertexai_region === "eu" ? new Response("busy", { status: 429 })
+    : new Response(call({ name, args: { content: "fallback reply" } }) + finish() + done));
+  const wrapped = intercept(original, "streaming", { getRegions: () => ({ preferred: "us", regionFallbackEnabled: true, fallbackLocations: ["eu", "global"] }) });
+  const reply = await send(wrapped, { vertexai_auth_mode: "full", vertexai_region: undefined });
+  assert.deepEqual(original.calls.map(({ sent }) => sent.vertexai_region), ["us", "eu", "global"]);
+  assert.equal(reply.headers.get("x-vertex-region-attempts"), "us=429,eu=429,global=200");
+  assert.equal(contents(await reply.text()), "fallback reply");
+});
+
+test("TT never retries late errors, other host statuses, Express or Flex requests", async () => {
+  for (const [wire, patch] of [
+    [name => call({ name, willContinue: true }) + limited + done, {}],
+    [() => hostError + done, {}],
+    [() => limited + done, { vertexai_auth_mode: "express" }],
+    [() => limited + done, { vertexai_service_tier: "flex" }],
+  ]) {
+    const original = host(name => new Response(wire(name)));
+    const response = await send(intercept(original, "buffered", fallback), { vertexai_auth_mode: "full", ...patch });
+    await response.text();
+    assert.equal(original.calls.length, 1);
+  }
+});
+
+test("cancelling TT during Retry-After prevents another generation", async () => {
+  const controller = new AbortController();
+  const original = host(() => {
+    setTimeout(() => controller.abort(), 20);
+    return new Response("busy", { status: 429, headers: { "retry-after": "60" } });
+  });
+  await assert.rejects(send(intercept(original, "buffered", { getRegions: () => ({ regionFallbackEnabled: true, fallbackLocations: ["us"] }) }),
+    { vertexai_auth_mode: "full" }, { signal: controller.signal }), { name: "AbortError" });
+  assert.equal(original.calls.length, 1);
+});
 
 test("TauriTavern requests keep ST's own route and carry the transport in body overrides", async () => {
   const original = host(name => new Response(call({ name, args: { content: "好" } }) + finish() + done));

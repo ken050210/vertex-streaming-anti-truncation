@@ -2,6 +2,10 @@
 
 [中文](CHANGELOG.zh-CN.md) | English
 
+## SillyTavern 0.22.0
+
+- TauriTavern can retry a rate-limited Vertex generation in up to two configured fallback regions. Buffered and streaming requests recognize both HTTP 429 and TT's initial stream error. Once model output begins, the request stays in its original region.
+
 ## SillyTavern 0.21.1
 
 - Fixed input encoding when Izumi 1029 moves the player's input into the previous assistant message after Tavern has marked the chat history. Both the first send and regeneration now encode the moved Advice text in the chat-floor and preset-excluding scopes.
