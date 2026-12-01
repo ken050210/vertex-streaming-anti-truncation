@@ -11,6 +11,11 @@ const writes = new Map();
 const live = new Map();
 const recent = new Map();
 
+// Preserve the library throw site without exporting the stack or local paths.
+export function upstreamReadFrame(error) {
+  return error.stack?.match(/^\s*at [^\r\n]*?(node:(?:_http_client|zlib|internal\/streams\/[a-z-]+):\d+:\d+)\)?$/m)?.[1];
+}
+
 export const serverEnvironment = { node: process.versions.node, os: process.platform, arch: process.arch };
 export async function identifyServerBuild() {
   const digest = createHash("sha256");

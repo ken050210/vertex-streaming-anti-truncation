@@ -2,6 +2,18 @@
 
 [中文](VALIDATION.md) | English
 
+## SillyTavern 0.22.1 false stream interruptions on direct Vertex requests (2026-12-01)
+
+Two isolated Windows installations ran SillyTavern 1.19.0 at `06bde939f` with Node 24.22.2. Both cases used the plugin’s public generation endpoint. The 0.21.1 server build was `8e9eb17dbbc7` and the patched build was `97174caa7b32`.
+
+The patched installation sent a weather prompt to `gemini-4-argon` in `us`. The client received 55 text chunks totalling 6,961 characters, including the requested ending `RIVER-719`, followed by `STOP` and `[DONE]`. The complete 28,120-byte upstream SSE response was retained for replay.
+
+The replay returned 429 in `global` and served the complete recorded response in `us`. After the client received the first text, the fixture briefly occupied the decompression worker and sent the five bytes of the final HTTP chunk in two writes of four and one. Version 0.21.1 delivered 2,396 characters and reported `vertex_restoration_failed` with `ERR_STREAM_PREMATURE_CLOSE` on the open HTTP 200 stream. The patched installation delivered all 6,961 characters with the same text SHA-256 as the live response and a `STOP` finish. Under these conditions node-fetch 3.3.2 can destroy a response that still has data to deliver. The patched client uses Node’s HTTP parser to recognize the end of the message. [Regression coverage](../test/sillytavern-proxy.test.mjs)
+
+A second live generation exercised an actual interruption. The fixture closed the Vertex TLS connection after the client received text. The client received 160 characters and `vertex_upstream_body_interrupted`, without `[DONE]`. The server recorded an incomplete HTTP message, an active client and an unexpired deadline. The original user reports lack wire captures that would establish whether this framing issue occurred in any of those requests.
+
+The 0.22.1 release ZIP upgraded the same isolated installation through its bundled installer. The server reported version 0.22.1 and build `1f6d190d7167`. Replaying the same split response through the public generation endpoint again produced all 6,961 characters with the original text hash. A separate live request to `us` returned exactly `WILLOW-438 RIVER-719`, followed by `STOP` and `[DONE]`.
+
 ## SillyTavern 0.22.0 (2026-11-30)
 
 An isolated Windows TT desktop client loaded the packaged UI extension. The Vertex panel saved buffered mode with US as the primary region and global as the fallback. After a reload, the generation API received a short prompt and a controlled initial TT 429 stream event. TT's native backend then sent one live Gemini 4 Carbon request to global. The client received `TT_REGION_OK` and recorded `us=429,global=200`. Streaming, two consecutive rate limits, cancellation during backoff and a late stream error used synthetic responses. Mobile was not exercised.

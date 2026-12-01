@@ -1,4 +1,4 @@
-import { configurationProblem, deviceEnvironment, googleProblem, HISTORY_LIMIT, networkCodes, oauthProblem, pluginFrames, requestFields, safeCode, safeVersion, systemCodes } from "./diagnostic-fields.js";
+import { configurationProblem, deviceEnvironment, googleProblem, HISTORY_LIMIT, networkCodes, oauthProblem, pluginFrames, requestFields, safeCode, safeVersion, systemCodes, upstreamReadProblem } from "./diagnostic-fields.js";
 import { validVertexLocation } from "../../src/vertex-locations.mjs";
 import { backendFinding, endpointProblem, probeBackend, readDiagnosticEndpoint, readPluginJournal } from "./backend-status.js";
 import { PLUGIN_PATH } from "./shared.js";
@@ -23,6 +23,7 @@ function headline(row) {
     return "HTTP " + row.httpStatus + " · " + row.httpRejection;
   if (!server && row.code === "http_error" && row.contentType === "HTML") return "收到 HTML 错误页 · HTTP " + row.httpStatus;
   if (row.state === "cancelled") return "酒馆已取消生成";
+  if ((server?.code ?? row.code) === "vertex_upstream_body_interrupted") return upstreamReadProblem;
   if (row.code === "stream_ended_without_done") return "流式连接已结束，未收到结束标记 [DONE]。";
   const setting = configurationProblem(server?.configReason ?? server?.code ?? row.code) ?? oauthProblem(server?.oauthReason);
   if (setting) return setting;
@@ -85,6 +86,10 @@ export function formatDiagnostic(row) {
       row.route === "plugin" && req.operation !== "connection" ? missing : undefined],
     ["服务端请求编号", (row.replyIdState || s?.idSource) && fields([["响应头", row.replyIdState], ["返回编号", row.replyId ?? s?.id],
       ["编号来源", s?.idSource === "server" ? "服务端生成" : s?.idSource === "request" ? "沿用请求头" : undefined]])],
+    ["Vertex 响应读取", s?.upstreamBody && fields([["HTTP 响应完整", s.upstreamBody.httpComplete], ["异常位置", s.upstreamBody.source],
+      ["已读字节", s.upstreamBody.bytesRead], ["末次读取距中断毫秒", s.upstreamBody.lastReadAgoMs],
+      ["源流已结束", s.upstreamBody.ended], ["源流已销毁", s.upstreamBody.destroyed],
+      ["客户端已取消", s.upstreamBody.clientAborted], ["请求已超时", s.upstreamBody.deadlineAborted]])],
     ["首次日志查询", row.firstLookup && fields([["HTTP", row.firstLookup.http ?? "未收到"], ["内容类型", row.firstLookup.type],
       ["结果", endpointProblem(row.firstLookup) ?? (row.firstLookup.result === "ok" ? "已返回记录列表" : "日志接口未返回有效记录")]])],
     ["酒馆版本检查", env.versionProblem],

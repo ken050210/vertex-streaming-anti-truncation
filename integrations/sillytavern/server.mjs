@@ -1,4 +1,7 @@
 import { once } from "node:events";
+import https from "node:https";
+import { pipeline } from "node:stream";
+import { createGunzip } from "node:zlib";
 import { buildConnectionConfig, vertexBaseUrl } from "../../src/config.mjs";
 import { legacyVertexLocation, requestLocations } from "../../src/vertex-locations.mjs";
 import { createRegionSender } from "../../src/region-retry.mjs";
@@ -13,8 +16,8 @@ import { waitWithSignal } from "../../src/abort.mjs";
 import { BODY_LIMIT, PLUGIN_FEATURES, PLUGIN_ID, PLUGIN_VERSION, tavernDefaultsToGlobal } from "./shared.js";
 
 import { loadUsageEstimator } from "./google-usage-estimate.mjs";
-import { configurationProblem, DIAGNOSTIC_HEADER, googleProblem, oauthProblem, systemCodes } from "./diagnostic-fields.js";
-import { identifyServerBuild, readDiagnostics, serverEnvironment, startDiagnostic } from "./server-diagnostics.mjs";
+import { configurationProblem, DIAGNOSTIC_HEADER, googleProblem, oauthProblem, systemCodes, upstreamReadProblem } from "./diagnostic-fields.js";
+import { identifyServerBuild, readDiagnostics, serverEnvironment, startDiagnostic, upstreamReadFrame } from "./server-diagnostics.mjs";
 
 export { info } from "./server-entry.mjs";
 
@@ -47,16 +50,29 @@ export async function convertImages(request, response) {
   } finally { response.off("close", close); }
 }
 
-function webResponseBody(source) {
+function webResponseBody(source, incoming) {
   // Read on demand. With Readable.toWeb, a queued 'data' event can hit a closed controller after a 429 retry.
   const chunks = source[Symbol.asyncIterator]();
   let cancelled = false;
+  let bytesRead = 0, lastRead;
   return new ReadableStream({
     async pull(controller) {
-      const { done, value } = await chunks.next();
+      let chunk;
+      try { chunk = await chunks.next(); }
+      catch (cause) {
+        if (cancelled) return;
+        throw Object.assign(new Error("Upstream response body read failed", { cause }), { bodyReadFailure: {
+          bytesRead, lastReadAgoMs: lastRead === undefined ? undefined : Math.round(performance.now() - lastRead),
+          ended: source.readableEnded, destroyed: source.destroyed, httpComplete: incoming?.complete, source: upstreamReadFrame(cause),
+        } });
+      }
       if (cancelled) return;
-      if (done) controller.close();
-      else controller.enqueue(value);
+      if (chunk.done) controller.close();
+      else {
+        bytesRead += chunk.value.byteLength;
+        lastRead = performance.now();
+        controller.enqueue(chunk.value);
+      }
     },
     cancel() {
       cancelled = true;
@@ -66,10 +82,38 @@ function webResponseBody(source) {
   }, { highWaterMark: 0 });
 }
 
-// Tavern's node-fetch uses the http(s).globalAgent installed by requestProxy.
-export const webFetch = nodeFetch => async (url, init) => {
-  const reply = await nodeFetch(url, init);
-  const body = reply.body && ![204, 205, 304].includes(reply.status) ? webResponseBody(reply.body) : null;
+// The HTTP parser validates chunk boundaries across socket reads. Tavern's requestProxy
+// selects the route through https.globalAgent for both OAuth and generation.
+function requestGoogle(url, { method, headers, body, signal }) {
+  return new Promise((resolve, reject) => {
+    const request = https.request(url, { method, headers: { ...headers, "accept-encoding": "gzip" }, signal }, incoming => {
+      const status = incoming.statusCode;
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        incoming.destroy();
+        reject(new Error("Unexpected redirect from Google"));
+        return;
+      }
+      const headers = new Headers(incoming.headers);
+      let body = incoming;
+      if ([204, 205, 304].includes(status)) {
+        incoming.resume();
+        body = null;
+      } else if (/^(?:x-)?gzip$/i.test(headers.get("content-encoding"))) {
+        // Propagate errors and cancellation between the socket and decoder in both directions.
+        body = pipeline(incoming, createGunzip(), () => {});
+        headers.delete("content-encoding");
+        headers.delete("content-length");
+      }
+      resolve({ status, headers, body, incoming });
+    });
+    request.on("error", reject);
+    request.end(body instanceof URLSearchParams ? body.toString() : body);
+  });
+}
+
+export const webFetch = (request = requestGoogle) => async (url, init) => {
+  const reply = await request(url, init);
+  const body = reply.body && ![204, 205, 304].includes(reply.status) ? webResponseBody(reply.body, reply.incoming) : null;
   return new Response(body, { status: reply.status, headers: reply.headers });
 };
 
@@ -114,7 +158,7 @@ export function connectionForRequest(request, { readSecret, SECRET_KEYS }, fetch
   return config;
 }
 
-export function createGenerateHandler(adapters, { fetchImpl = fetch, timeoutMs = 600000 } = {}) {
+export function createGenerateHandler(adapters, { fetchImpl = webFetch(), timeoutMs = 600000 } = {}) {
   return async (request, response) => {
     if (!request.user?.directories) return response.status(401).json({ error: { message: "SillyTavern login required" } });
     const client = new AbortController();
@@ -209,6 +253,9 @@ export function createGenerateHandler(adapters, { fetchImpl = fetch, timeoutMs =
       response.end();
       await diagnostic.finish("ok", null, null, null, response);
     } catch (error) {
+      if (error.bodyReadFailure && ["upstream", "restoration"].includes(log.stage)) {
+        log.upstreamBody = { ...error.bodyReadFailure, clientAborted: client.signal.aborted, deadlineAborted: deadline.aborted };
+      }
       if (client.signal.aborted || response.destroyed) {
         await diagnostic.finish("disconnected", error, "downstream_disconnected", null, response);
         return;
@@ -218,9 +265,11 @@ export function createGenerateHandler(adapters, { fetchImpl = fetch, timeoutMs =
       const upstreamError = deadline.aborted ? null : error.upstreamError ?? googleErrorDetail(error.upstreamBody, credential);
       const status = deadline.aborted ? 504 : error.status ?? upstreamError?.code ?? (stage === "configuration" ? 400 : stage === "image" ? 503 : 502);
       const code = deadline.aborted ? "vertex_timeout" : error.protocolFailure || error.status ? error.code
+        : log.upstreamBody ? "vertex_upstream_body_interrupted"
         : error.unreachable && stage === "authentication" ? "vertex_authentication_unreachable"
         : stage === "image" ? "image_render_failed" : `vertex_${stage}_failed`;
-      const detail = configurationProblem(error.message) ?? configurationProblem(code) ?? oauthProblem(error.oauthReason) ?? (
+      const detail = code === "vertex_upstream_body_interrupted" ? upstreamReadProblem
+        : configurationProblem(error.message) ?? configurationProblem(code) ?? oauthProblem(error.oauthReason) ?? (
         stage === "configuration" ? "读取 Vertex 连接设置失败。" :
         code === "vertex_authentication_unreachable" ? "无法连接 Google 换取 Vertex 令牌。请检查网络和酒馆 config.yaml 中的 requestProxy 代理设置。" :
         stage === "authentication" ? "Vertex 鉴权失败，请检查已保存的凭据。" : stage === "image" ? "图片输入转换失败，未改用明文发送。" :
@@ -251,11 +300,10 @@ export async function init(router) {
   });
   await part("build", identifyServerBuild());
   // Installed at <SillyTavern>/plugins/<repo>/integrations/sillytavern/server.mjs.
-  const [prompts, secrets, constants, nodeFetch] = await Promise.all([
+  const [prompts, secrets, constants] = await Promise.all([
     part("tavern-prompts", import(new URL("../../../../src/prompt-converters.js", import.meta.url))),
     part("tavern-secrets", import(new URL("../../../../src/endpoints/secrets.js", import.meta.url))),
     part("tavern-constants", import(new URL("../../../../src/constants.js", import.meta.url))),
-    part("node-fetch", import("node-fetch")),
   ]);
   const adapters = { ...prompts, ...secrets, safetySettings: [...constants.GEMINI_SAFETY, ...constants.VERTEX_SAFETY] };
   router.get("/status", (request, response) => {
@@ -263,7 +311,7 @@ export async function init(router) {
     if (!request.user?.directories) return response.sendStatus(401);
     response.json({ id: PLUGIN_ID, version: PLUGIN_VERSION, environment: serverEnvironment, ready: true, features: PLUGIN_FEATURES });
   });
-  router.post("/generate", createGenerateHandler(adapters, { fetchImpl: webFetch(nodeFetch.default) }));
+  router.post("/generate", createGenerateHandler(adapters));
   router.post("/image-input", convertImages);
   router.get("/diagnostics", readDiagnostics);
 }

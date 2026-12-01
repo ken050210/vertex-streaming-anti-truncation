@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { gzipSync } from "node:zlib";
 import { once } from "node:events";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { generateKeyPairSync } from "node:crypto";
 import { createGenerateHandler, webFetch } from "../integrations/sillytavern/server.mjs";
 import { formatDiagnostic } from "../integrations/sillytavern/diagnostics-ui.js";
@@ -55,7 +56,7 @@ test("direct plugin retries only the selected model's regional candidates and pr
   assert.equal(calls.length, 2);
 });
 
-test("a buffered node-fetch 429 can be cancelled before the fallback region streams its reply", async t => {
+test("a buffered 429 can be cancelled before the fallback region streams its reply", async t => {
   const limited = new PassThrough();
   const fetchImpl = webFetch(async (url, { body }) => {
     if (url.endsWith("/token")) return { status: 200, body: new PassThrough().end(JSON.stringify({ access_token: "synthetic", expires_in: 3600 })) };
@@ -93,13 +94,70 @@ test("a Carbon request without a region starts at Tavern's global default, then 
   assert.equal(locations.length, 2);
 });
 
-// The part of SillyTavern's node-fetch this plugin relies on: https.request with no agent of its own, so
-// the global agent picks the route, and the reply body as a Node stream. The repository cannot depend on
-// node-fetch itself, since Git installs run npm ci in the plugin folder.
-const nodeFetch = (url, { method, headers, body, signal }) => new Promise((resolve, reject) => {
-  const request = https.request(url, { method, headers, signal }, reply => resolve({ status: reply.statusCode, headers: reply.headers, body: reply }));
-  request.on("error", reject);
-  request.end(String(body));
+test("a broken response body after a regional 200 preserves delivered text and identifies the read failure", async t => {
+  for (const partial of [true, false]) await t.test(partial ? "after visible text" : "before the first byte", async t => {
+    const release = deferred(), locations = [];
+    const failure = Object.assign(new Error("PRIVATE-FIXTURE"), { code: "ERR_STREAM_PREMATURE_CLOSE" });
+    failure.stack = "Error: PRIVATE-FIXTURE\n    at Socket.socketCloseListener (node:_http_client:461:19)\n    at read (file:///private-test-path/source.js:1:2)";
+    let frames;
+    const fetchImpl = webFetch(async (url, init) => {
+      if (url.endsWith("/token")) return { status: 200, body: Readable.from([Buffer.from(JSON.stringify({ access_token:"fixture", expires_in:3600 }))]) };
+      const region = new URL(url).pathname.split("/locations/")[1].split("/")[0];
+      locations.push(region);
+      if (region === "global") return { status: 429, body: null };
+      const tool = JSON.parse(init.body).tools[0].functionDeclarations[0].name;
+      frames = nativeCall({ name:tool, willContinue:true }) + piece("partial sentence", true);
+      return { status: 200, headers: { "content-type":"text/event-stream" }, body: Readable.from((async function* () {
+        if (partial) { yield Buffer.from(frames); await release.promise; }
+        throw failure;
+      })()) };
+    });
+    const post = await tavern(t, createGenerateHandler(adapters(serviceAccount()), { fetchImpl }));
+    const reply = await post({ model:"gemini-4-argon", vertex_fallback_locations:["us","eu"] });
+    let error;
+    if (partial) {
+      assert.equal(reply.status, 200);
+      const reader = reply.body.getReader();
+      const first = await read(reader, s => contents(s).includes("partial sentence"));
+      release.resolve();
+      const wire = await read(reader, undefined, first);
+      assert.equal(contents(wire), "partial sentence");
+      assert.doesNotMatch(wire, /\[DONE\]/);
+      error = wire.split("\n").filter(line => line.startsWith("data:")).map(line => JSON.parse(line.slice(5))).find(event => event.error).error;
+    } else {
+      assert.equal(reply.status, 502);
+      error = (await reply.json()).error;
+    }
+    assert.equal(error.code, "vertex_upstream_body_interrupted");
+    assert.match(error.message, /读取 Vertex 响应体时中断/);
+    const log = error.diagnostic, upstream = log.upstreamBody;
+    assert.deepEqual(log.network, ["ERR_STREAM_PREMATURE_CLOSE"]);
+    assert.equal(upstream.bytesRead, partial ? Buffer.byteLength(frames) : 0);
+    assert.equal(upstream.source, "node:_http_client:461:19");
+    assert.equal(upstream.clientAborted, false);
+    assert.equal(upstream.deadlineAborted, false);
+    assert.equal(upstream.ended, false);
+    assert.equal(upstream.destroyed, true);
+    assert.equal(upstream.lastReadAgoMs >= 0, partial);
+    assert.deepEqual(locations, ["global","us"]);
+    const report = formatDiagnostic({ id:log.id, at:log.at, route:"plugin", state:"error", server:log });
+    assert.match(report, /读取 Vertex 响应体时中断/);
+    assert.match(report, /异常位置=node:_http_client/);
+    assert.doesNotMatch(JSON.stringify(error) + report, /PRIVATE-FIXTURE|private-test-path|partial sentence/);
+  });
+});
+
+test("a provider error inside SSE keeps its Google status and its raw body out of the diagnostic journal", async t => {
+  const fetchImpl = webFetch(async url => url.endsWith("/token")
+    ? { status:200, body:Readable.from([Buffer.from(JSON.stringify({ access_token:"fixture", expires_in:3600 }))]) }
+    : { status:200, headers:{ "content-type":"text/event-stream" }, body:Readable.from([Buffer.from(sseData({
+      error:{code:429, status:"RESOURCE_EXHAUSTED", message:"PRIVATE-PROVIDER-TEXT"},
+    }))]) });
+  const post = await tavern(t, createGenerateHandler(adapters(serviceAccount()), { fetchImpl }));
+  const { error } = await (await post({})).json();
+  assert.equal(error.diagnostic.google.status, "RESOURCE_EXHAUSTED");
+  assert.equal(error.diagnostic.upstreamBody, undefined);
+  assert.doesNotMatch(JSON.stringify(error.diagnostic), /PRIVATE-PROVIDER-TEXT/);
 });
 
 async function listen(t, server) {
@@ -107,6 +165,42 @@ async function listen(t, server) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   return server;
 }
+
+test("complete gzip replies survive a split HTTP terminator and trailers, and a missing terminator fails", { timeout: 5000 }, async t => {
+  const frames = sseData({ candidates: [{ content: { parts: [{ text: "云层观测 ".repeat(8000) }] } }] })
+    + sseData({ candidates: [{ finishReason: "STOP" }] });
+  const compressed = gzipSync(frames);
+  let peerClosed;
+  const upstream = await listen(t, http.createServer((req, res) => {
+    const socket = res.socket;
+    socket.once("close", peerClosed.resolve);
+    socket.setNoDelay(true);
+    socket.write("HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n"
+      + (req.url === "/trailers" ? "Trailer: X-Check\r\n" : "") + "\r\n");
+    socket.write(compressed.length.toString(16) + "\r\n");
+    socket.write(compressed);
+    socket.write("\r\n");
+    if (req.url === "/missing") return socket.end();
+    if (req.url === "/trailers") return socket.end("0\r\nX-Check: ok\r\n\r\n");
+    socket.write("0\r\n\r");
+    setTimeout(() => socket.end("\n"), 20);
+  }));
+  const original = https.globalAgent;
+  https.globalAgent = new class extends https.Agent { createConnection() { return net.connect(upstream.address().port, "127.0.0.1"); } }();
+  t.after(() => { https.globalAgent.destroy(); https.globalAgent = original; });
+  const send = webFetch();
+  for (const path of ["split", "trailers", "missing"]) {
+    peerClosed = deferred();
+    const response = await send("https://fixture.invalid/" + path, { method: "GET" });
+    // The downstream reader can still have decoded bytes to consume when the peer disconnects.
+    await peerClosed.promise;
+    if (path === "missing") {
+      await assert.rejects(response.text(), error => error.bodyReadFailure?.httpComplete === false);
+    } else {
+      assert.equal(await response.text(), frames);
+    }
+  }
+});
 
 async function tavern(t, handler) {
   const server = await listen(t, http.createServer(async (req, res) => {
@@ -152,7 +246,7 @@ test("the token exchange and the streamed Vertex reply take SillyTavern's reques
   https.globalAgent = new class extends https.Agent { createConnection() { return net.connect(relay.address().port, "127.0.0.1"); } }();
   t.after(() => { https.globalAgent = globalAgent; for (const socket of relayed) socket.destroy(); relay.close(); });
 
-  const post = await tavern(t, createGenerateHandler(adapters(serviceAccount()), { fetchImpl: webFetch(nodeFetch) }));
+  const post = await tavern(t, createGenerateHandler(adapters(serviceAccount())));
   const response = await post({});
   assert.equal(response.status, 200);
   const reader = response.body.getReader();

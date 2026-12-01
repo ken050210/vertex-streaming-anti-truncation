@@ -7,6 +7,7 @@ export const diagnosticId = value => typeof value === "string" && /^[\da-f]{8}-(
 export const safeCode = value => typeof value === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(value) ? value : undefined;
 export const safeModel = value => typeof value === "string" && /^gemini-[a-z0-9][a-z0-9.-]{0,63}$/.test(value) ? value : undefined;
 export const safeVersion = value => typeof value === "string" && /^\d[\w.+-]{0,39}$/.test(value) ? value : undefined;
+export const upstreamReadProblem = "插件读取 Vertex 响应体时中断。";
 
 const configMessages = {
   vertex_service_account_missing: "酒馆当前选择的凭据中没有服务账号。请在 Google Vertex AI 连接设置中保存并选择服务账号 JSON。",
