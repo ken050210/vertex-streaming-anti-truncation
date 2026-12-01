@@ -40,7 +40,8 @@ try {
     for (const file of [...files, ...notices]) {
       const target = path.join(destination, file);
       await mkdir(path.dirname(target), { recursive: true });
-      await copyFile(path.join(root, file), target);
+      const source = file === "manifest.json" ? "integrations/sillytavern/manifest.json" : file;
+      await copyFile(path.join(root, source), target);
       hashes[`${kind}/${name}/${file}`] = createHash("sha256").update(await readFile(target)).digest("hex");
     }
   }

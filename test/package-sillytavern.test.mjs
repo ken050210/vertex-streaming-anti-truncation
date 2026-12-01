@@ -25,6 +25,7 @@ async function fixture(t) {
     await writeFile(path.join(root, file), `fixture ${file}\n`);
   }
   await mkdir(path.join(root, "scripts"));
+  await copyFile(path.join(root, "manifest.json"), path.join(root, "integrations/sillytavern/manifest.json"));
   await copyFile(script, path.join(root, "scripts/package-sillytavern.mjs"));
   return { root, temporary, files, run: () => execute(process.execPath, [path.join(root, "scripts/package-sillytavern.mjs")]) };
 }

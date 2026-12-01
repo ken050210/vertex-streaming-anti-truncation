@@ -2,10 +2,9 @@
 
 [中文](CHANGELOG.zh-CN.md) | English
 
-## Gateway 0.25.3 / SillyTavern 0.22.1
+## SillyTavern plugin 0.22.1
 
 - Fixed a false stream interruption in the direct SillyTavern integration. When a valid HTTP terminator arrived in separate reads, the old client could discard response text still waiting to be decoded. The plugin now drains the complete reply through Tavern's configured request proxy. Actual disconnects still surface as errors, and Recent Requests reports whether the HTTP message was complete. [Before-and-after validation](docs/VALIDATION.en.md)
-- TauriTavern users can update the UI extension from the repository to 0.22.1. Generation uses TauriTavern's native backend. The standalone gateway source archive and Docker image are released together as 0.25.3.
 
 ## SillyTavern 0.22.0
 
