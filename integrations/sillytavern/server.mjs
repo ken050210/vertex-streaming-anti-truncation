@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import https from "node:https";
 import { pipeline } from "node:stream";
-import { createGunzip } from "node:zlib";
+import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 import { buildConnectionConfig, vertexBaseUrl } from "../../src/config.mjs";
 import { legacyVertexLocation, requestLocations } from "../../src/vertex-locations.mjs";
 import { createRegionSender } from "../../src/region-retry.mjs";
@@ -86,27 +86,59 @@ function webResponseBody(source, incoming) {
 // selects the route through https.globalAgent for both OAuth and generation.
 function requestGoogle(url, { method, headers, body, signal }) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    function doneResolve(value) {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    }
+    function doneReject(error) {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    }
     const request = https.request(url, { method, headers: { ...headers, "accept-encoding": "gzip" }, signal }, incoming => {
       const status = incoming.statusCode;
       if ([301, 302, 303, 307, 308].includes(status)) {
         incoming.destroy();
-        reject(new Error("Unexpected redirect from Google"));
+        doneReject(new Error("Unexpected redirect from Google"));
         return;
       }
       const headers = new Headers(incoming.headers);
+      const encoding = (headers.get("content-encoding") ?? "").trim().toLowerCase();
+      let decoder;
+      switch (encoding) {
+        case "":
+        case "identity": break;
+        case "gzip":
+        case "x-gzip": decoder = createGunzip; break;
+        case "deflate": decoder = createInflate; break;
+        case "br": decoder = createBrotliDecompress; break;
+        default:
+          incoming.destroy();
+          doneReject(Object.assign(new Error("Unsupported content-encoding from Vertex"), { code: "unsupported_content_encoding", protocolFailure: true }));
+          return;
+      }
       let body = incoming;
       if ([204, 205, 304].includes(status)) {
         incoming.resume();
         body = null;
-      } else if (/^(?:x-)?gzip$/i.test(headers.get("content-encoding"))) {
+      } else if (decoder) {
         // Propagate errors and cancellation between the socket and decoder in both directions.
-        body = pipeline(incoming, createGunzip(), () => {});
+        body = pipeline(incoming, decoder(), () => {});
         headers.delete("content-encoding");
         headers.delete("content-length");
       }
-      resolve({ status, headers, body, incoming });
+      doneResolve({ status, headers, body, incoming });
     });
-    request.on("error", reject);
+    request.on("error", doneReject);
+    request.once("upgrade", (_response, socket) => {
+      socket.destroy();
+      doneReject(new Error("Unexpected HTTP upgrade from Google"));
+    });
+    request.once("close", () => {
+      if (!settled) doneReject(signal?.aborted ? signal.reason : new Error("Connection closed before response headers"));
+    });
     request.end(body instanceof URLSearchParams ? body.toString() : body);
   });
 }
@@ -226,7 +258,7 @@ export function createGenerateHandler(adapters, { fetchImpl = webFetch(), timeou
           return reply;
         }, Boolean(body.continuationToken || body.cachedContent));
       };
-      const upstream = await (longDecode ? fetchLongDecode(post, prepared.body, prepared.upstreamStream) : post(prepared.body));
+      const upstream = await (longDecode ? fetchLongDecode(post, prepared.body, prepared.upstreamStream, signal) : post(prepared.body));
       writeRegionHeaders();
       if (upstream.status === 429 && upstream.headers.has("retry-after")) response.setHeader("retry-after", upstream.headers.get("retry-after"));
       if (upstream.ok) diagnostic.stage("restoration");

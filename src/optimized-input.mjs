@@ -113,7 +113,9 @@ export async function prepareEncodedInput(input, scope, limitBytes, method, coun
           if (typeof m.content === "string") return [m.content];
           return m.content.flatMap(p => typeof p === "string" ? [p] : p?.type === "text" ? [p.text] : []);
         }).join("\n");
+        signal?.throwIfAborted();
         const cost = await countTokens(text);
+        signal?.throwIfAborted();
         if (cost < best) { best = cost; selected = candidate; }
       }
     } catch (cause) {

@@ -7,7 +7,7 @@ import { createTagStop } from "./tag-stop.mjs";
 import { capGemini4Output, outputLimitHeaders } from "./gemini4.mjs";
 import { completedSillyTavernResponse, toSillyTavernStream } from "./sillytavern.mjs";
 import { createSseParser, googleErrorDetail, isObject, protocolError, retryAfterMs, sseData, transformSse, upstreamMessage } from "./wire.mjs";
-import { BODY_LIMIT } from "../integrations/sillytavern/contract.js";
+import { BODY_LIMIT, tavernDefaultsToGlobal } from "../integrations/sillytavern/contract.js";
 import { requestLocations, validVertexLocation } from "./vertex-locations.mjs";
 
 // TauriTavern replaces SillyTavern's Node server with a Rust backend, so no
@@ -110,7 +110,10 @@ async function initialTauriStatus(response) {
 
 export async function sendTauriRegions(body, configured, send, signal) {
   const fallbackLocations = [...new Set(configured.filter(validVertexLocation))].slice(0, 2);
-  const locations = requestLocations({ location: body.vertexai_region || "us-central1", fallbackLocations, regionFallbackEnabled: true }, body.model);
+  const location = body.vertexai_region || (tavernDefaultsToGlobal(body.model) ? "global" : "us-central1");
+  const included = includedBody(body.custom_include_body);
+  const pinnedCache = Boolean(body.cachedContent || body.cached_content || included?.cachedContent || included?.cached_content);
+  const locations = requestLocations({ location, fallbackLocations: pinnedCache ? [] : fallbackLocations, regionFallbackEnabled: true }, body.model);
   const attempts = [];
   for (const location of locations) {
     signal?.throwIfAborted();

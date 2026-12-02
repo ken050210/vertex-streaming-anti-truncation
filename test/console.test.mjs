@@ -515,6 +515,10 @@ test("a port change refuses later requests on kept-alive sockets of the retired 
   const port = await freePort(t);
   const changed = await f.api("/api/config", { revision: first.revision, settings: { port, gatewayKey: "synthetic-rotated-local-key", apiKey: "synthetic-replacement-api-key" } });
   assert.equal(changed.status, 200);
+  const draining = await (await f.api("/api/status")).json();
+  assert.equal(draining.activeRequests, 1);
+  assert.equal(draining.activeDetails.length, 1);
+  assert.equal(draining.activeDetails[0].port, null);
   release();
   assert.equal((await running).status, 200);
   // The client reuses the socket that was busy at the switch; the old key must not reach Google again.
@@ -526,6 +530,32 @@ test("a port change refuses later requests on kept-alive sockets of the retired 
   await assert.rejects(post(f.settings.port), { code: "ECONNREFUSED" });
   for (let i = 0; i < 50 && f.app.status().activeRequests; i++) await delay(10);
   assert.equal(f.app.status().activeRequests, 0);
+});
+
+test("console status identifies an active request and permits stop after disconnect", { timeout: 5000 }, async t => {
+  const reading = Promise.withResolvers(), finished = Promise.withResolvers();
+  const f = await fixture(t, { fetchImpl: async () => new Response(new ReadableStream({
+    pull() { reading.resolve(); },
+  }, { highWaterMark: 0 })), logger: event => finished.resolve(event) });
+  assert.equal((await f.api("/api/config", { revision: "new", settings: f.settings })).status, 200);
+  const model = "gemini-3.7-flash-antitruncation";
+  const request = http.request({ hostname: "127.0.0.1", port: f.settings.port, path: "/v1/chat/completions",
+    method: "POST", headers: { authorization: "Bearer " + f.settings.gatewayKey } });
+  request.on("error", () => {});
+  request.end(JSON.stringify({ model, messages: [{ role: "user", content: "console test" }] }));
+  await reading.promise;
+  const pending = await (await f.api("/api/status")).json();
+  assert.equal(pending.activeRequests, 1);
+  assert.equal(pending.activeDetails.length, 1);
+  const [{ id, ageMs }] = pending.activeDetails;
+  assert.deepEqual(pending.activeDetails[0], { id, ageMs, stage: "upstream-body", model, stream: false,
+    clientAborted: false, deadlineAborted: false, port: f.settings.port });
+  request.destroy();
+  assert.equal((await finished.promise).requestId, id);
+  const idle = await (await f.api("/api/status")).json();
+  assert.equal(idle.activeRequests, 0);
+  assert.deepEqual(idle.activeDetails, []);
+  assert.equal((await f.api("/api/stop", {})).status, 200);
 });
 
 test("the first save keeps only the selected mode's credential from the environment; null clears a stored one", async t => {

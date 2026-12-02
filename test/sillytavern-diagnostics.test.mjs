@@ -6,9 +6,9 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readDiagnostics, startDiagnostic } from "../integrations/sillytavern/server-diagnostics.mjs";
 import { CLIENT_HEADER, DIAGNOSTIC_HEADER } from "../integrations/sillytavern/diagnostic-fields.js";
-import { formatDiagnostic } from "../integrations/sillytavern/diagnostics-ui.js";
+import { createDiagnostics, formatDiagnostic } from "../integrations/sillytavern/diagnostics-ui.js";
 import { observeDelivery } from "../integrations/sillytavern/diagnostic-stream.js";
-import { createFetchInterceptor, GENERATE_PATH } from "../integrations/sillytavern/shared.js";
+import { createFetchInterceptor, GENERATE_PATH, PLUGIN_PATH, PLUGIN_VERSION } from "../integrations/sillytavern/shared.js";
 import { prepareTauriTavernRequest, restoreTauriTavernResponse } from "../src/tauritavern.mjs";
 import { sseData } from "../src/wire.mjs";
 
@@ -57,6 +57,40 @@ function browserTrace() {
   return { record, elapsed: () => 10, preview() {}, finish(state, code) { if (record.state === "pending") Object.assign(record, { state, code }); },
     thrown(_error, code) { this.finish("error", code); } };
 }
+
+test("recent errors omit an intentional cancellation even when the server records a disconnect", async t => {
+  const fields = { select: {}, textarea: {}, small: {}, details: { querySelector: () => ({}) }, "[data-copy]": {}, "[data-refresh]": {} };
+  const panel = { querySelector: selector => fields[selector] };
+  globalThis.document = { createElement: tag => tag === "details" ? panel : { setAttribute() {} } };
+  t.after(() => { delete globalThis.document; });
+  const parent = { children: [], querySelector: () => ({ textContent: "" }), append(...nodes) { this.children.push(...nodes); } };
+  const actions = { append() {} };
+  const records = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === "/version") return Response.json({ pkgVersion: "1.19.0" });
+    assert.equal(url, PLUGIN_PATH + "/diagnostics");
+    return Response.json({ records });
+  });
+  const ui = createDiagnostics({ context: { getRequestHeaders: () => ({}) }, path: PLUGIN_PATH, version: PLUGIN_VERSION, entryPoints: [] });
+  ui.mount(parent, actions);
+  const [recentError] = parent.children;
+  const controller = new AbortController();
+  const trace = ui.start({}, { signal: controller.signal });
+  trace.record.route = "plugin";
+  controller.abort("Clicked stop button");
+  records.push({ id: trace.record.id, at: trace.record.at, state: "disconnected" });
+  await ui.connectionChecked({ result: "ok", features: ["request-diagnostics"] }, true);
+  assert.equal(trace.record.state, "cancelled");
+  assert.equal(trace.record.server.state, "disconnected");
+  assert.equal(recentError.hidden, true);
+  assert.doesNotMatch(recentError.textContent, /最近错误/);
+
+  records.push({ id: randomUUID(), at: trace.record.at, state: "disconnected" });
+  await ui.connectionChecked({ result: "ok", features: ["request-diagnostics"] }, true);
+  assert.equal(recentError.hidden, false);
+  assert.match(recentError.textContent, /最近错误/);
+});
+
 test("a bare EOF after visible output is distinguishable from STOP and from user cancellation", async () => {
   const text = sseData({candidates:[{content:{parts:[{text:"private output"}]}}]});
   for (const done of [true, false]) {

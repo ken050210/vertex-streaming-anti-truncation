@@ -1,4 +1,5 @@
 import { createSseParser } from "./wire.mjs";
+import { waitWithSignal } from "./abort.mjs";
 import { isGemini4Argon, isGemini4Neon } from "./gemini4.mjs";
 
 export const MAX_RETRY_TEXT_BYTES = 192_000;
@@ -58,20 +59,23 @@ function submissionError(value, matches, allowMessage = false) {
 }
 
 function replay(response, held, reader, ended) {
+  let cancelled = false;
   return new Response(new ReadableStream({
     async pull(controller) {
+      if (cancelled) return;
       if (held.length) { controller.enqueue(held.shift()); return; }
       if (ended) { controller.close(); return; }
       const { value, done } = await reader.read();
+      if (cancelled) return;
       if (done) controller.close(); else controller.enqueue(value);
     },
-    cancel(reason) { return reader.cancel(reason); },
-  }), { status: response.status, statusText: response.statusText, headers: response.headers });
+    cancel(reason) { cancelled = true; return reader.cancel(reason); },
+  }, { highWaterMark: 0 }), { status: response.status, statusText: response.statusText, headers: response.headers });
 }
 
 // Inspect only a bounded initial prefix. Stop at the first real stream delta,
 // then replay exact bytes; never collect an entire story or scan generated text.
-async function inspectSubmissionError(response, stream, matches) {
+async function inspectSubmissionError(response, stream, matches, signal) {
   if (!response.body) return { response, failure: false };
   const sse = response.ok && stream && /text\/event-stream/i.test(response.headers.get("content-type") || "");
   const reader = response.body.getReader();
@@ -99,7 +103,7 @@ async function inspectSubmissionError(response, stream, matches) {
   }, INSPECTION_BYTES);
   try {
     while (bytes < INSPECTION_BYTES && !decided) {
-      const next = await reader.read();
+      const next = await (signal ? waitWithSignal(() => reader.read(), signal) : reader.read());
       if (next.done) { ended = true; if (sse) parser.finish(); break; }
       held.push(next.value);
       bytes += next.value.byteLength;
@@ -113,7 +117,7 @@ async function inspectSubmissionError(response, stream, matches) {
       catch { if (!response.ok) failure = submissionError(text, matches, true); }
     }
     if (failure && response.ok) {
-      await reader.cancel();
+      void reader.cancel().catch(() => {});
       // Matched HTTP-200 error envelopes, refusals and prompt blocks become errors,
       // never successful content, so the client sees the rejection message.
       const errorResponse = new Response(JSON.stringify(failure.feedback ? { promptFeedback: failure.feedback } : { error: failure.error }), {
@@ -126,7 +130,8 @@ async function inspectSubmissionError(response, stream, matches) {
     if (failure) forwarded.routerPromptSubmissionError = failure.rule;
     return { response: forwarded, failure: Boolean(failure) };
   } catch (error) {
-    await reader.cancel().catch(() => {});
+    void reader.cancel().catch(() => {});
+    signal?.throwIfAborted();
     // A broken error body must not hide the provider status or its headers.
     if (!response.ok) {
       return { response: new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers }), failure: false };
@@ -139,16 +144,17 @@ async function inspectSubmissionError(response, stream, matches) {
 
 export async function fetchWithGeminiRecovery(send, payload, upstreamModel, options = {}) {
   const { settings, state = { used: false }, signal, onRetry = () => {}, bodyLimit = Infinity } = options;
-  if (!settings?.enabled || !settings.text?.trim() || !geminiModel(upstreamModel)) return send(payload);
+  // When recovery is already cancelled, leave the initial submission to the signal-aware sender.
+  if (signal?.aborted || !settings?.enabled || !settings.text?.trim() || !geminiModel(upstreamModel)) return send(payload);
   const matches = (settings.errorMatches ?? DEFAULT_RETRY_ERROR_MATCHES).map(text => text.trim()).filter(Boolean);
-  let result = await inspectSubmissionError(await send(payload), payload.stream === true, matches);
+  let result = await inspectSubmissionError(await send(payload), payload.stream === true, matches, signal);
   if (!result.failure || state.used || signal?.aborted) return result.response;
   const retryPayload = prependRetryText(payload, settings.text);
   if (Buffer.byteLength(JSON.stringify(retryPayload)) > bodyLimit) return result.response;
-  await result.response.body?.cancel();
+  void result.response.body?.cancel().catch(() => {});
   signal?.throwIfAborted();
   state.used = true; // One extra submission for the entire client request, across routes.
   onRetry();
-  result = await inspectSubmissionError(await send(retryPayload), payload.stream === true, matches);
+  result = await inspectSubmissionError(await send(retryPayload), payload.stream === true, matches, signal);
   return result.response;
 }

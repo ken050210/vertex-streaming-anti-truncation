@@ -19,12 +19,12 @@ const configFor = accessToken => ({ gatewayKey: "synthetic-deadline-key", timeou
   baseUrl: "https://example.invalid", location: "global", authMode: "access-token", accessToken });
 const payload = JSON.stringify({ model: "fixture", messages: [{ role: "user", content: "fixture prompt" }] });
 
-async function gateway(t, accessToken, extra = {}) {
+async function gateway(t, accessToken, extra = {}, upstream = () => { throw new Error("Unexpected inference"); }) {
   const events = [], event = deferred();
   let fetchCalls = 0;
   const config = { ...configFor(accessToken), ...extra };
   const server = createGatewayServer(config, {
-    fetchImpl: async () => { fetchCalls++; throw new Error("Unexpected inference"); },
+    fetchImpl: async (...args) => { fetchCalls++; return upstream(...args); },
     logger: value => { events.push(value); event.resolve(value); },
   });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -116,6 +116,54 @@ test("disconnect during an unfinished upload releases listeners and the active r
   assert.equal(f.fetchCalls(), 0);
   await delay(10);
 });
+
+for (const disconnect of [true, false]) {
+  for (const phase of ["unary", "HTTP error body", "stream", "prompt inspection", "prompt retry"]) {
+    test(`${disconnect ? "disconnect" : "deadline"} releases a stalled ${phase} request`, { timeout: 3000 }, async t => {
+      const pending = deferred();
+      const inspect = phase.startsWith("prompt"), stream = phase === "stream" || inspect;
+      const headers = { "content-type": stream ? "text/event-stream" : "application/json" };
+      let attemptSignal, cancellations = 0;
+      const f = await gateway(t, () => "fixture-token", { timeoutMs: disconnect ? 10000 : 250,
+        geminiPromptRetry: { enabled: inspect, text: "retry" } }, (_url, options) => {
+        attemptSignal = options.signal;
+        if (phase === "prompt retry" && f.fetchCalls() === 1) {
+          return new Response(new ReadableStream({
+            start(controller) { controller.enqueue(new TextEncoder().encode('data: {"error":{"message":"The prompt could not be submitted"}}\n\n')); },
+            cancel() { cancellations++; return new Promise(() => {}); },
+          }), { headers });
+        }
+        return new Response(new ReadableStream({
+          pull() { pending.resolve(); },
+          cancel() { cancellations++; return new Promise(() => {}); },
+        }, { highWaterMark: 0 }), { headers, status: phase === "HTTP error body" ? 400 : 200 });
+      });
+      const request = f.request();
+      request.on("error", () => {});
+      const response = !disconnect && jsonResponse(request);
+      request.end(JSON.stringify({ ...JSON.parse(payload), stream }));
+      await pending.promise;
+      const { requests, active } = f.server.gatewayStats();
+      assert.equal(active, 1);
+      assert.equal(requests.length, 1);
+      const [{ id, ageMs }] = requests;
+      assert.match(id, /^[0-9a-f-]{36}$/);
+      assert.ok(Number.isFinite(ageMs) && ageMs >= 0);
+      assert.deepEqual(requests[0], { id, ageMs, stage: phase === "stream" ? "stream-response" : "upstream-body",
+        model: "fixture", stream, clientAborted: false, deadlineAborted: false });
+      if (disconnect) request.destroy();
+      const event = await f.event;
+      assert.equal(event.requestId, id);
+      assert.equal(event.status, disconnect ? 499 : 504);
+      assert.equal(event.upstreamRead, undefined);
+      assert.deepEqual(f.server.gatewayStats(), { active: 0, requests: [] });
+      assert.equal(attemptSignal.aborted, true);
+      await delay(0); // Stream pipeline cancellation propagates to the source asynchronously.
+      assert.equal(cancellations, phase === "prompt retry" ? 2 : 1);
+      if (response) assert.equal((await response).body.error.code, "upstream_timeout");
+    });
+  }
+}
 
 test("model discovery cancellation during authentication cannot fetch the catalog", { timeout: 2000 }, async () => {
   const credential = deferred(), started = deferred(), controller = new AbortController();

@@ -72,6 +72,7 @@ const errors = { unicode_floor_required: "找不到真实用户楼层，也没�
   gemini4_long_decode_required: "服务端插件较旧，输出上限超过 Gemini 4 Argon 单次上限时会拒绝发送。请更新服务端插件后重启酒馆；或在预设里把最大回复长度降到 32,768（非流式）／65,536（流式）以内。" };
 const updateServer = "用安装包装的，下载新版安装包再运行一次；用 Git 装的，在服务端插件目录运行 git pull --ff-only 和 npm ci --ignore-scripts。之后重启酒馆并重新检查。";
 let status, backendWarning;
+let backendCheckSeq = 0;
 function settings() {
   const store = SillyTavern.getContext().extensionSettings;
   // Existing profiles without a saved switch used the old enabled default.
@@ -86,13 +87,13 @@ function saveSettings(changes) {
 }
 function showStatus(text = "") {
   if (!status) return;
-  // A failed version check stays visible until a later check succeeds.
   if (!text && backendWarning) text = backendWarning;
   status.textContent = text;
   status.hidden = !text;
   diagnostics?.statusChanged(text);
 }
 function updateStatus(result) {
+  if (!result.error && !result.bypass && !result.payGo && !direct) backendWarning = "";
   const regions = result.regions ? "区域 · " + result.regions.split(",").map(pair => pair.replace("=", " HTTP ")).join(" → ") : "";
   if (result.error) {
     if (result.message && result.message !== result.error) return showStatus([result.message, regions].filter(Boolean).join(" "));
@@ -122,8 +123,10 @@ function updateStatus(result) {
 }
 
 async function checkBackend(silent = false) {
+  const seq = ++backendCheckSeq;
   if (!silent) showStatus("正在检查服务端插件…");
   const info = await probeBackend(() => context.getRequestHeaders(), !silent || mode() !== "off");
+  if (seq !== backendCheckSeq) return;
   const version = info.version, backendReady = info.result === "ok";
   backendWarning = backendReady ? "" : backendFinding(info);
   const difference = backendReady ? compareVersions(version, PLUGIN_VERSION) : 0;
@@ -376,7 +379,7 @@ function mount() {
     return text.replace("</think_nya><!--</think>-->", "</think_nya>");
   }, { stage: formatter?.stage.AFTER_REGEX });
 
-  if (!direct) void checkBackend(true);
+  if (!direct && !(payGoInstalled && (settings().imageInput || "off") === "off")) void checkBackend(true);
 }
 
 function installTransport(compat) {

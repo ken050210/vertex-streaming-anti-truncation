@@ -164,7 +164,7 @@ export function createDiagnostics({ context, path, version, direct, entryPoints 
   function render() {
     if (!panel) return;
     const records = available();
-    const failed = records.find(row => [row.state, row.server?.state].some(state => state === "error" || state === "disconnected"));
+    const failed = records.find(row => row.state === "error" || (row.state !== "cancelled" && [row.state, row.server?.state].includes("disconnected")));
     if (failed?.id !== latestFailure?.id) {
       quickCopy.textContent = "复制错误报告";
       manualCopy.hidden = true;

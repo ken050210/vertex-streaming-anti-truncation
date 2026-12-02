@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { createSseParser, readBoundedJson, retryAfterMs } from "../src/wire.mjs";
 
 test("Retry-After accepts seconds and HTTP dates within timer bounds", t => {
@@ -51,6 +52,21 @@ test("bounded JSON rejects malformed, BOM-prefixed and missing bodies", async ()
   }
   const invalidError = new Error("custom invalid error");
   await assert.rejects(readBoundedJson(new Response(null), 16, undefined, () => invalidError), error => error === invalidError);
+});
+
+test("bounded JSON releases a stalled read even when cancellation never settles", { timeout: 1000 }, async () => {
+  for (const alreadyAborted of [true, false]) {
+    let cancels = 0;
+    const body = new ReadableStream({ cancel() { cancels++; return new Promise(() => {}); } });
+    const controller = new AbortController();
+    if (alreadyAborted) controller.abort();
+    const read = readBoundedJson(new Response(body), 16, undefined, undefined, controller.signal);
+    controller.abort();
+    await assert.rejects(read, error => error === controller.signal.reason);
+    assert.equal(cancels, 1);
+    assert.equal(body.locked, false);
+    assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  }
 });
 
 test("bounded JSON propagates a mid-read failure and releases the reader", async () => {

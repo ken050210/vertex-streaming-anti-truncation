@@ -37,6 +37,16 @@ async function countGemmaTokens(text) {
 class Problem extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
 }
+const readErrorCodes = new Set(["ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "EPIPE", "ERR_STREAM_PREMATURE_CLOSE",
+  "UND_ERR_SOCKET", "UND_ERR_BODY_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_CONNECT_TIMEOUT", "Z_BUF_ERROR", "Z_DATA_ERROR", "TimeoutError"]);
+function readCauseCode(error) {
+  const seen = new Set();
+  for (let cause = error; cause && !seen.has(cause); cause = cause.cause) {
+    if (readErrorCodes.has(cause.code)) return cause.code;
+    if (cause.name === "TimeoutError") return cause.name;
+    seen.add(cause);
+  }
+}
 function authorized(request, key) {
   const actual = Buffer.from(request.headers.authorization || "");
   const expected = Buffer.from("Bearer " + key);
@@ -79,12 +89,12 @@ function readRequest(request, limit, signal) {
     signal.addEventListener("abort", abort, { once: true });
   });
 }
-async function readCompletion(response, limit, native, model, transport, stop) {
+async function readCompletion(response, limit, native, model, transport, stop, signal) {
   const { toolName, schema } = transport;
   let fields;
   let parsed = await readBoundedJson(response, limit,
     () => new Problem(502, "upstream_body_limit"),
-    () => new Problem(502, "invalid_upstream_json"));
+    () => new Problem(502, "invalid_upstream_json"), signal);
   if ((Array.isArray(parsed) ? parsed[0] : parsed)?.error) throw Object.assign(new Problem(502, "upstream_error_object"), { upstreamBody: parsed });
   if (!native) checkCompatibleRejection(parsed);
   if (native) {
@@ -166,6 +176,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
     return { id: model.id, available: reason === null, reason, hidden: config.hideUnavailableModels !== false && reason !== null };
   });
   let active = 0;
+  const activeRequestsMap = new Map();
   const server = http.createServer(async (request, response) => {
     // Snapshot once: saved settings apply to new requests without changing streams in flight.
     const snapshot = currentConfig();
@@ -188,15 +199,18 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
     if (request.method !== "POST" || pathname !== "/v1/chat/completions") return send(response, 404, { error: { code: "not_found" } });
 
     const started = Date.now();
-    active++;
     const client = new AbortController();
     const deadline = AbortSignal.timeout(config.timeoutMs);
+    active++;
+    const activeEntry = { id: requestId, startedAt: started, stage: "read-request", model: null, stream: false, client, deadline };
+    activeRequestsMap.set(requestId, activeEntry);
     const requestSignal = AbortSignal.any([client.signal, deadline]);
     let signal = requestSignal;
     const onClose = () => { if (!response.writableEnded) client.abort(); };
     response.once("close", onClose);
     request.once("aborted", onClose);
     let unicode = null, image = null, outputLimit = null;
+    let upstreamRead, streamBytesSent = 0;
     let stream = false, audit = null, integrity = null, status = 500, code = null, route, droppedParams = [], upstreamError = null, credential = null;
     const compatibility = { prefillConverted: false, promptRetried: false };
     const promptRetryState = { used: false };
@@ -210,6 +224,8 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
       validate(payload);
       route = models.find(model => model.id === payload.model);
       if (!route) throw new Problem(400, "unsupported_model");
+      activeEntry.model = route.id;
+      stream = activeEntry.stream = payload.stream === true;
       if (route.enabled === false) throw new Problem(503, "model_disabled");
       const originalPayload = payload;
       let entry = pool?.take(tried);
@@ -220,7 +236,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
         let timedOut = false, submitted = false, continuing = false;
         const timer = pool ? setTimeout(() => { timedOut = true; attempt.abort(); }, snapshot.accountRotation.timeoutMs) : null;
         config = entry ? { ...snapshot, ...entry.connection } : snapshot;
-        signal = pool ? AbortSignal.any([requestSignal, attempt.signal]) : requestSignal;
+        signal = AbortSignal.any([requestSignal, attempt.signal]);
         payload = structuredClone(originalPayload);
         try {
           validateGemini4Connection(config, route.upstreamModel);
@@ -232,8 +248,10 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
           // Generic OpenAI relays own their effort mapping. Retain the existing Argon relay contract.
           if (!custom || isGemini4Argon(modelKey)) payload = prepareGeminiThinkingRequest(payload, modelKey);
           try {
+            activeEntry.stage = "encode-input";
             const mode = inputEncodingMode(config.unicodeInput);
-            const prepared = mode ? await prepareEncodedInput(payload, mode[2] ?? true, config.bodyLimitBytes, mode[1], countGemmaTokens, signal)
+            const prepared = mode ? await prepareEncodedInput(payload, mode[2] ?? true, config.bodyLimitBytes, mode[1],
+              text => waitWithSignal(() => countGemmaTokens(text), signal), signal)
               : prepareUnicodeInput(payload, config.unicodeInput, config.bodyLimitBytes);
             payload = prepared.payload; unicode = prepared.metadata;
           } catch (error) {
@@ -250,6 +268,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
           // Current-turn keeps its boundary: a trailing prefill leaves the latest user text alone.
           if (config.imageInput === "all") convertPrefill();
           try {
+            activeEntry.stage = "render-image";
             if (config.unicodeInput && config.imageInput && config.imageInput !== "off") throw Object.assign(new Error(), {status:400,code:"image_input_conflict"});
             const converted = await prepareImageInput(payload, config.imageInput || "off", config.bodyLimitBytes, {signal});
             payload = converted.payload; image = converted.metadata;
@@ -259,7 +278,6 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
             throw new Problem(503, "image_render_failed");
           }
           response.setHeader("x-image-input", image?.reason || "disabled");
-          stream = payload.stream === true;
           if (config.imageInput !== "all") convertPrefill();
           response.setHeader("x-gemini-prefill-converted", String(compatibility.prefillConverted));
           // Google documents these fields as unsupported for this model: drop them before
@@ -305,6 +323,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
           // A failed token exchange (or its timeout, or an unusable service account) is a local
           // credential problem; cancellation still reports 499/504 below.
           submitted = true;
+          activeEntry.stage = "authenticate";
           credential = await waitWithSignal(() => config.accessToken(), signal)
             .catch(() => { throw new Problem(502, "credential_error"); });
           const dispatcher = await waitWithSignal(() => upstreamDispatcher(config.timeoutMs), signal);
@@ -323,12 +342,14 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
               regionAttempts.push(attempt);
               if (!response.headersSent) response.setHeader("x-vertex-location", location);
             } });
-          const post = body => {
+          const post = async body => {
             continuing = Boolean(body.continuationToken);
+            const readingStream = activeEntry.stage === "stream-response";
+            activeEntry.stage = "upstream-headers";
             const options = { method: "POST", redirect: "error", signal, dispatcher,
               headers: { ...authentication, ...config.tierHeaders, "content-type": "application/json", accept: upstreamStream ? "text/event-stream" : "application/json" },
               body: JSON.stringify(body) };
-            return sendRegion(region => {
+            const reply = await sendRegion(region => {
               const baseUrl = region === config.location ? config.baseUrl : vertexBaseUrl(config.authMode, config.projectId, region);
               const url = native ? buildNativeUrl(baseUrl, route.upstreamModel, upstreamStream) : baseUrl + "/chat/completions";
               if (longDecode) outputLimit.requests = (outputLimit.requests ?? 0) + 1;
@@ -336,10 +357,12 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
                 throw error instanceof TypeError ? new Problem(502, error.cause ? "upstream_unreachable" : "credential_error") : error;
               });
             }, continuing || Boolean(body.cachedContent || body.extra_body?.google?.cached_content));
+            activeEntry.stage = readingStream ? "stream-response" : "upstream-body";
+            return reply;
           };
           let upstream = await fetchWithGeminiRecovery(value => {
             const body = value === upstreamPayload ? firstBody : requestBody(value);
-            return longDecode ? fetchLongDecode(post, body, upstreamStream) : post(body);
+            return longDecode ? fetchLongDecode(post, body, upstreamStream, signal) : post(body);
           }, upstreamPayload, modelKey, {
             settings: config.geminiPromptRetry, state: promptRetryState, signal, bodyLimit: config.bodyLimitBytes,
             onRetry: () => { compatibility.promptRetried = true; },
@@ -350,13 +373,13 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
             const retryAfter = upstream.headers.get("retry-after");
             if (retryAfter && (/^\d{1,10}$/.test(retryAfter) || Number.isFinite(Date.parse(retryAfter)))) response.setHeader("retry-after", retryAfter);
             const prompt = Boolean(upstream.routerPromptSubmissionError);
-            const detail = await readUpstreamError(upstream, credential);
+            const detail = await readUpstreamError(upstream, credential, signal);
             throw Object.assign(new Problem(upstream.status, prompt ? "prompt_submission_failed" : "upstream_http_error"), { upstreamError: detail });
           }
           status = upstream.status;
           // A complete upstream reply, restored and attributed to the selected alias.
           const readReply = async reply => {
-            const completion = await readCompletion(reply, config.bodyLimitBytes, native, route.id, transport, stop);
+            const completion = await readCompletion(reply, config.bodyLimitBytes, native, route.id, transport, stop, signal);
             completion.model = route.id;
             audit.trafficType = trafficType(completion.usage);
             audit.usage = completion.usage;
@@ -382,14 +405,25 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
             }
             upstream = guardCompletionStream(upstream, metadata => { integrity = metadata; }, expectation, config.bodyLimitBytes);
             if (!upstream.body) throw new Problem(502, "empty_upstream_stream");
-            let received = false;
-            for await (const bytes of upstream.body) {
-              if (response.destroyed) throw new Problem(499, "client_disconnected");
-              if (!received) {
-                response.writeHead(status, { "content-type": "text/event-stream; charset=utf-8", "x-accel-buffering": "no" });
-                received = true;
+            activeEntry.stage = "stream-response";
+            const reader = upstream.body.getReader();
+            let received = false, streamCompleted = false;
+            try {
+              for (;;) {
+                const { done, value: bytes } = await waitWithSignal(() => reader.read(), signal);
+                if (done) break;
+                if (response.destroyed) throw new Problem(499, "client_disconnected");
+                if (!received) {
+                  response.writeHead(status, { "content-type": "text/event-stream; charset=utf-8", "x-accel-buffering": "no" });
+                  received = true;
+                }
+                streamBytesSent += bytes.length;
+                if (!response.write(Buffer.from(bytes))) await once(response, "drain", { signal });
               }
-              if (!response.write(Buffer.from(bytes))) await once(response, "drain", { signal });
+              streamCompleted = true;
+            } finally {
+              if (!streamCompleted) void reader.cancel().catch(() => {});
+              try { reader.releaseLock(); } catch {}
             }
             if (!received) throw new Problem(502, "empty_upstream_stream");
             if (response.destroyed) throw new Problem(499, "client_disconnected");
@@ -445,6 +479,11 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
       code = client.signal.aborted ? "client_disconnected" : deadline.aborted ? "upstream_timeout" :
         (error instanceof Problem || error.protocolFailure || error.status === 400) ? error.code : "upstream_protocol_error";
       if (error instanceof Problem && error.integrity) integrity = error.integrity;
+      if (!client.signal.aborted && !deadline.aborted && !(error instanceof Problem) && !error.protocolFailure &&
+          ["upstream-headers", "upstream-body", "stream-response"].includes(activeEntry.stage)) {
+        const causeCode = readCauseCode(error);
+        upstreamRead = { stage: activeEntry.stage, bytesSent: streamBytesSent, ...(causeCode ? { causeCode } : {}) };
+      }
       // Google's error fields: status and reason for logs, plus the redacted message for the client.
       // Stream readers keep the raw error event in memory only; it is reduced here, with this request's credential.
       if (status !== 499 && !deadline.aborted) upstreamError = error.upstreamError ?? (error.upstreamBody ? googleErrorDetail(error.upstreamBody, credential) : null);
@@ -459,6 +498,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
       else response.destroy();
     } finally {
       active--;
+      activeRequestsMap.delete(requestId);
       response.off("close", onClose);
       request.off("aborted", onClose);
       // A reply that reported usage was billed, even if it then failed a local check.
@@ -473,6 +513,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
         ...upstreamErrorLogFields(upstreamError), ...(droppedParams.length ? { droppedParams } : {}), ...(outputLimit ? { outputLimit } : {}), ...(code ? { code } : {}),
         ...(tokens ? { usage: tokens, estimatedCostUsd: cost } : {}) };
       if (pool) event.accountAttempts = accountAttempts;
+      if (upstreamRead) event.upstreamRead = upstreamRead;
       if (regionAttempts.length) event.regionAttempts = regionAttempts;
       if (regionAttempts.length && config.projectId) event.location = location;
       if (retryBudget.remaining !== retryMax) event.rateLimitRetries = retryMax - retryBudget.remaining;
@@ -483,7 +524,10 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
   });
   server.requestTimeout = 120000;
   server.headersTimeout = 10000;
-  server.gatewayStats = () => ({ active });
+  server.gatewayStats = () => ({ active, requests: [...activeRequestsMap.values()].map(r => ({
+    id: r.id, stage: r.stage, ageMs: Date.now() - r.startedAt, model: r.model, stream: r.stream,
+    clientAborted: r.client.signal.aborted, deadlineAborted: r.deadline.aborted,
+  })) });
   server.modelAvailability = () => availability(currentConfig());
   server.accountStatus = () => poolFor(currentConfig())?.status() || [];
   return server;

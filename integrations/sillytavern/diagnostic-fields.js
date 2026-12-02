@@ -132,6 +132,7 @@ export const systemCodes = {
   DEPTH_ZERO_SELF_SIGNED_CERT: "TLS 自签名证书不受信任", ERR_STREAM_PREMATURE_CLOSE: "响应流提前关闭",
   UND_ERR_SOCKET: "网络连接中断", UND_ERR_CONNECT_TIMEOUT: "建立连接超时", UND_ERR_HEADERS_TIMEOUT: "等待响应头超时",
   UND_ERR_BODY_TIMEOUT: "读取响应正文超时", TimeoutError: "等待超时",
+  Z_BUF_ERROR: "响应解压数据不完整", Z_DATA_ERROR: "响应解压数据损坏", Z_MEM_ERROR: "响应解压内存不足",
 };
 
 export function networkCodes(error) {

@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import { once } from "node:events";
 import { PassThrough, Readable } from "node:stream";
 import { generateKeyPairSync } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createGenerateHandler, webFetch } from "../integrations/sillytavern/server.mjs";
+import { init } from "../integrations/sillytavern/server-entry.mjs";
 import { formatDiagnostic } from "../integrations/sillytavern/diagnostics-ui.js";
 import { vertexAccessToken } from "../src/vertex-auth.mjs";
 import { sseData } from "../src/wire.mjs";
@@ -166,6 +168,68 @@ async function listen(t, server) {
   return server;
 }
 
+function routeGoogleTo(t, upstream) {
+  const agent = new class extends https.Agent { createConnection() { return net.connect(upstream.address().port, "127.0.0.1"); } }();
+  const original = https.globalAgent;
+  https.globalAgent = agent;
+  t.after(() => { agent.destroy(); https.globalAgent = original; });
+}
+
+test("webFetch decodes unsolicited Brotli and deflate and rejects unknown encodings", { timeout: 5000 }, async t => {
+  const message = "压缩响应";
+  const replies = { br: brotliCompressSync(message), deflate: deflateSync(message), zstd: Buffer.from(message) };
+  const upstream = await listen(t, http.createServer((req, res) => {
+    const encoding = req.url.slice(1);
+    res.writeHead(200, { "content-encoding": encoding.toUpperCase(), "content-length": replies[encoding].length });
+    res.end(replies[encoding]);
+  }));
+  routeGoogleTo(t, upstream);
+  const send = webFetch();
+  for (const encoding of ["br", "deflate"]) {
+    const response = await send("https://fixture.invalid/" + encoding, { method: "GET" });
+    assert.equal(response.headers.has("content-encoding"), false);
+    assert.equal(response.headers.has("content-length"), false);
+    assert.equal(await response.text(), message);
+  }
+  await assert.rejects(send("https://fixture.invalid/zstd", { method: "GET" }),
+    { code: "unsupported_content_encoding", protocolFailure: true });
+});
+
+test("webFetch rejects an unexpected HTTP 101 before the upgraded socket closes", { timeout: 5000 }, async t => {
+  const upstream = await listen(t, http.createServer((_req, res) => {
+    const socket = res.socket;
+    t.after(() => socket.destroy());
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: fixture\r\n\r\n");
+  }));
+  routeGoogleTo(t, upstream);
+  const deadline = Promise.withResolvers();
+  const timer = setTimeout(() => deadline.reject(new Error("HTTP 101 left the request pending")), 1000);
+  t.after(() => clearTimeout(timer));
+  await assert.rejects(Promise.race([webFetch()("https://fixture.invalid", { method: "GET" }), deadline.promise]),
+    { message: "Unexpected HTTP upgrade from Google" });
+});
+
+test("the startup error endpoint reports the SillyTavern manifest version in a checkout", async () => {
+  const manifest = JSON.parse(await readFile(new URL("../integrations/sillytavern/manifest.json", import.meta.url), "utf8"));
+  let responseStatus, report;
+  const response = {
+    setHeader() {},
+    status(status) { responseStatus = status; return this; },
+    json: data => data,
+  };
+  await init({
+    get(path, handler) {
+      if (path !== "/status") return;
+      report = handler({ user: { directories: {} } }, response);
+      if (report.ready) throw new Error("Fixture route registration failure");
+    },
+    post() {},
+  });
+  assert.equal(responseStatus, 503);
+  assert.equal(report.error.code, "plugin_startup_failed");
+  assert.equal(report.version, manifest.version);
+});
+
 test("complete gzip replies survive a split HTTP terminator and trailers, and a missing terminator fails", { timeout: 5000 }, async t => {
   const frames = sseData({ candidates: [{ content: { parts: [{ text: "云层观测 ".repeat(8000) }] } }] })
     + sseData({ candidates: [{ finishReason: "STOP" }] });
@@ -185,9 +249,7 @@ test("complete gzip replies survive a split HTTP terminator and trailers, and a 
     socket.write("0\r\n\r");
     setTimeout(() => socket.end("\n"), 20);
   }));
-  const original = https.globalAgent;
-  https.globalAgent = new class extends https.Agent { createConnection() { return net.connect(upstream.address().port, "127.0.0.1"); } }();
-  t.after(() => { https.globalAgent.destroy(); https.globalAgent = original; });
+  routeGoogleTo(t, upstream);
   const send = webFetch();
   for (const path of ["split", "trailers", "missing"]) {
     peerClosed = deferred();
@@ -212,6 +274,40 @@ async function tavern(t, handler) {
   }));
   return (extra, signal) => localFetch(`http://127.0.0.1:${server.address().port}`, { method: "POST", body: JSON.stringify({ ...body, ...extra }), signal });
 }
+
+test("a complete HTTP response with truncated gzip preserves Z_BUF_ERROR in the plugin diagnostic", { timeout: 5000 }, async t => {
+  const upstream = await listen(t, http.createServer((_req, res) => {
+    const compressed = gzipSync("truncated reply").subarray(0, -8);
+    res.writeHead(200, { "content-encoding": "gzip", "content-length": compressed.length, "content-type": "text/event-stream" });
+    res.end(compressed);
+  }));
+  routeGoogleTo(t, upstream);
+  const post = await tavern(t, createGenerateHandler(adapters("fixture")));
+  const reply = await post({ vertexai_auth_mode: "express" });
+  assert.equal(reply.status, 502);
+  const { error } = await reply.json();
+  assert.equal(error.code, "vertex_upstream_body_interrupted");
+  assert.equal(error.diagnostic.upstreamBody.httpComplete, true);
+  assert.deepEqual(error.diagnostic.network, ["Z_BUF_ERROR"]);
+});
+
+test("the generation deadline ends a stalled unary long-decode response", { timeout: 5000 }, async t => {
+  let upstreamUrl;
+  let upstreamBody;
+  const post = await tavern(t, createGenerateHandler(adapters("fixture"), {
+    timeoutMs: 80,
+    fetchImpl: async url => {
+      upstreamUrl = url;
+      return new Response(new ReadableStream({ start(controller) { upstreamBody = controller; } }));
+    },
+  }));
+  t.after(() => upstreamBody?.close());
+  const reply = await post({ model: "gemini-4-argon", vertexai_auth_mode: "express", vertexai_express_project_id: "example-project",
+    stream: false, vertex_anti_truncation: "buffered", max_tokens: 100000, vertex_long_decode: true }, AbortSignal.timeout(2000));
+  assert.match(upstreamUrl, /\/v1beta1\/.*:generateContent$/);
+  assert.equal(reply.status, 504);
+  assert.equal((await reply.json()).error.code, "vertex_timeout");
+});
 
 test("the token exchange and the streamed Vertex reply take SillyTavern's request proxy, and cancelling stops Google's reply", { timeout: 10000 }, async t => {
   t.mock.method(globalThis, "fetch", () => assert.fail("Node's built-in fetch ignores SillyTavern's request proxy"));

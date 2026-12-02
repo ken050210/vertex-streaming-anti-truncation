@@ -45,6 +45,35 @@ const send = (wrapped, patch = {}, init = {}) => wrapped(GENERATE_PATH, { method
 
 const fallback = { getRegions: () => ({ preferred: "us", regionFallbackEnabled: true, fallbackLocations: ["us", "europe-west2", "eu", "global"] }) };
 const limited = hostText("[API Error]\nGoogle Vertex AI endpoint failed with status 429: RESOURCE_EXHAUSTED");
+
+test("TT uses global for Carbon without a selected region before trying the configured fallback", async () => {
+  const locations = [];
+  const { response, attempts } = await sendTauriRegions({ model: "gemini-4-carbon" }, ["eu"], payload => {
+    const { vertexai_region } = JSON.parse(payload);
+    locations.push(vertexai_region);
+    return vertexai_region === "global" ? new Response(null, { status: 429 }) : new Response("ok");
+  });
+  assert.deepEqual(locations, ["global", "eu"]);
+  assert.equal(attempts, "global=429,eu=200");
+  assert.equal(await response.text(), "ok");
+});
+
+test("TT keeps cached content in its primary region when Vertex returns 429", async () => {
+  const resource = "projects/example/locations/us/cachedContents/fixture";
+  for (const cache of [{ cachedContent: resource }, { cached_content: resource },
+    { custom_include_body: { cached_content: resource } }, { custom_include_body: JSON.stringify({ cachedContent: resource }) }]) {
+    const locations = [];
+    const { response, attempts } = await sendTauriRegions({ model: "gemini-4-carbon", vertexai_region: "us", ...cache }, ["eu"], payload => {
+      locations.push(JSON.parse(payload).vertexai_region);
+      return new Response("busy", { status: 429 });
+    });
+    assert.deepEqual(locations, ["us"]);
+    assert.equal(attempts, "us=429");
+    assert.equal(response.status, 429);
+    assert.equal(await response.text(), "busy");
+  }
+});
+
 test("TT retries an initial host 429 and an HTTP 429 in order, then restores the fallback reply", async () => {
   const original = host((name, sent) => sent.vertexai_region === "us" ? new Response(limited + done)
     : sent.vertexai_region === "eu" ? new Response("busy", { status: 429 })

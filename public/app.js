@@ -596,15 +596,25 @@ function renderEvents(force) {
   const filter = $("event-filter").value;
   renderTable("all-events", eventTable(state.events.filter(e => filter === "all" || (filter === "failed" ? e.status >= 400 : e.antiTruncation?.restored === true))), force);
 }
+let refreshSeq = 0;
 async function refresh() {
-  let status, events;
-  try { [status, events] = await Promise.all([api("/api/status"), api("/api/events")]); }
-  catch (error) { state.refreshError = error.message; throw error; }
-  state.status = status; state.events = events.events; renderStatus(); renderEvents();
+  const seq = ++refreshSeq;
+  const [statusResult, eventsResult] = await Promise.allSettled([api("/api/status"), api("/api/events")]);
+  if (seq !== refreshSeq) return;
+  if (statusResult.status === "fulfilled") { state.status = statusResult.value; renderStatus(); }
+  if (eventsResult.status === "fulfilled") { state.events = eventsResult.value.events; renderEvents(); }
+  if (statusResult.status === "rejected" || eventsResult.status === "rejected") {
+    const error = statusResult.status === "rejected" ? statusResult.reason : eventsResult.reason;
+    state.refreshError = error.message;
+    throw error;
+  }
   // Clear only a refresh failure; start, stop and logout failures stay until the next action.
   if (state.refreshError && $("global-error").textContent === state.refreshError) setError("global-error", "");
   state.refreshError = null;
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.csrf) refresh().catch(e => setError("global-error", e.message));
+});
 async function enter() {
   state.config = await api("/api/config");
   const pending = state.pendingDraft;

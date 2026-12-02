@@ -31,7 +31,7 @@ async function fixture(t, native, upstream, settings = {}) {
   const server = createGatewayServer(config, { logger: event => events.push(event), fetchImpl: async (url, options) => { calls++; return upstream(JSON.parse(options.body), url); } });
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   t.after(() => { server.closeAllConnections(); server.close(); });
-  return { events, calls: () => calls, post: (extra = {}) => fetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`, {
+  return { server, events, calls: () => calls, post: (extra = {}) => fetch(`http://127.0.0.1:${server.address().port}/v1/chat/completions`, {
     method: "POST", headers: { authorization: "Bearer " + env.GATEWAY_API_KEY, "content-type": "application/json" },
     body: JSON.stringify({ model: "fixture", messages: [{ role: "user", content: "Synthetic input" }], stream: true, ...extra }),
   }) };
@@ -152,6 +152,21 @@ test("a native local stop cancels long-decode before another inference hop", asy
     if (!completed) assert.equal(cancelled, true);
     assert.equal(f.calls(), 1);
   }
+});
+
+test("Argon prompt inspection and tag stop never submit a continuation after the cutoff", async t => {
+  const candidate = { content: { parts: [{ functionCall: { name, args: { content: body + noise } } }] },
+    finishReason: "CONTINUATION", continuationToken: "fixture-next-hop" };
+  const f = await fixture(t, true, request => new Response(sseData(request.continuationToken
+    ? { candidates: [{ finishReason: "STOP" }] } : { candidates: [candidate] }),
+  { headers: { "content-type": "text/event-stream" } }), { geminiLongDecode: true, tucaoStop: true,
+    geminiPromptRetry: { enabled: true, text: "retry" } });
+  const response = await f.post({ max_tokens: 70000 });
+  const output = await response.text();
+  assert.equal(visible(output), body);
+  assert.match(output, /data: \[DONE\]/);
+  assert.equal(f.server.gatewayStats().active, 0);
+  assert.equal(f.calls(), 1);
 });
 
 test("tag stop defaults on, preserves legacy opt-outs and persists custom rules through the settings store", async t => {

@@ -2,6 +2,21 @@
 
 中文 | [English](VALIDATION.en.md)
 
+## 网关 0.25.3 与酒馆 / TT 插件 0.22.2 稳定性与全链路回归（2026-12-02）
+
+围绕 2026-12-01 至 2026-12-02 用户反馈的控制台「1 个进行中的请求」卡死、服务端「断联」误报、用户手动停止后残留报错、直连多种压缩编码/异常断流、`gemini-4-argon` 长输出截停重复 `POST` 及 TT Carbon 地区与缓存换区问题完成修复，并在云端 VPS（`tavern-sg`，Ubuntu，Node `v24.16.0`，Docker `29.1.3`，Chromium `1255`，隔离 `SillyTavern 1.19.0`）的独立临时目录完成真实验收；所有临时目录与容器测试后均已清理，未触及生产酒馆目录。
+
+| 验收环境 | 覆盖内容与受控条件 | 实测结果 |
+| --- | --- | --- |
+| 云端 VPS 隔离全量测试与打包检查 | `npm run verify`（496 项单元测试与 172 个发布文件语法、凭据/路径扫描）+ `npm run package:sillytavern` + `test/package-sillytavern.test.mjs`（3 项） | 全部通过（0 失败、0 跳过） |
+| 云端 VPS 隔离 Docker 冒烟 | `docker compose -f compose.yaml -f compose.build.yaml build` 与 `npm run test:docker` | 全部通过（非 root 只读容器、中文 WebP、配置持久化、健康检查与优雅退出） |
+| 真实 Chromium 独立网关控制台（Suite B） | `#setup=...` 首次保存与刷新持久化；受控挂起 SSE 触发 `1 个进行中的请求` + 禁用「停止网关」与阶段详情 `stream-response`；CDP 拦截 `/api/events` 返回 HTTP `500` 期间 `/api/status` 正常返回；点击停止网关 | 全部通过：`/api/events` `500` 期间页面仍刷新为 `0 个进行中的请求` 并重新启用停止按钮，停止按钮可关闭网关，零意外浏览器异常 |
+| 隔离 ST `1.19.0` + 一键安装包服务端链路（Suite C1 / C3） | 使用真实 `install.mjs --skip-deps` 安装到隔离 ST 副本，启用真实 Express `compression()`（`no-transform`），回放拆包 `0\r\n\r`+`\n` + `gzip`、`br`、`deflate`、`global 429 -> us 200`；并注入 `zstd`、HTTP `101` 与截断 `gzip` | 全部通过：`gzip`/`br`/`deflate`/`429` 均收全 `RIVER-719` 与 `[DONE]`；`zstd` 返回 `502` `unsupported_content_encoding`，HTTP `101` 及时返回 `502`，截断 `gzip` 返回 `vertex_upstream_body_interrupted` 且诊断含 `Z_BUF_ERROR` |
+| 真实 Chromium 隔离 ST `1.19.0` UI 交互（Suite C2） | 挂载面板、静默启动无误报、手动检查就绪、流式与截停配置刷新持久化、CDP 注入 `/status` 乱序竞态（慢 `503` 晚于 `200` 到达）、用户手动停止（`cancelled` + 服务端 `disconnected`） | 全部通过：面板保持就绪状态，用户手动停止后隐藏「复制错误报告」，零未捕获异常 |
+| 打包产物 TT 扩展与 Argon 长输出单次 POST（Suite D） | 加载 `dist/sillytavern/extension` 中的 `tauritavern.mjs`（Carbon 省略地区及 `cachedContent` 遇 `429`），以及模拟 Argon 长输出续写 + 标签截停 + 客户端重试 | 全部通过：Carbon 省略地区顺序为 `global,eu`，带 `cachedContent` 在 `429` 时固定仅发 `1` 次原区请求；Argon 收到 `[DONE]`，`argonCalls === 1`，结束时 `active === 0` |
+
+本次发布未覆盖边界：本地与云端可用作用域内未配置付费 Vertex 凭据，未执行真实 Google 付费模型推理；未在 Android Termux（Node `24.22.2`）真机或原生 TauriTavern Rust 桌面二进制内实跑本版 `0.22.2`。
+
 ## 内部冗余重构、PayGo 0.6.2 兼容修复与全链路实测（2026-12-02）
 
 将酒馆扩展与服务端的轻量协议常量、版本比较和旁路判断抽离至 [integrations/sillytavern/contract.js](../integrations/sillytavern/contract.js)，合并了传输重试头解析、有界 JSON 读取、表单状态控件、上下文注册段替换及控制台诊断样式等重复实现，并将服务端一键打包脚本改为显式白名单。[打包脚本](../scripts/package-sillytavern.mjs)

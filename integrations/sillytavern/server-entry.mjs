@@ -15,7 +15,11 @@ export async function init(router) {
     const codes = ["ERR_MODULE_NOT_FOUND", "MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED", "ERR_DLOPEN_FAILED",
       "ERR_REQUIRE_ESM", "ERR_UNKNOWN_FILE_EXTENSION", "ENOENT", "EACCES", "EPERM"];
     const code = codes.includes(cause.code) ? cause.code : cause instanceof SyntaxError ? "SyntaxError" : cause instanceof TypeError ? "TypeError" : "Error";
-    const version = await readFile(new URL("../../manifest.json", import.meta.url), "utf8")
+    const version = await readFile(new URL("./manifest.json", import.meta.url), "utf8")
+      .catch(error => {
+        if (error.code !== "ENOENT") throw error;
+        return readFile(new URL("../../manifest.json", import.meta.url), "utf8");
+      })
       .then(JSON.parse).then(manifest => manifest.version).catch(() => undefined);
     const startup = { phase: error.startupPhase ?? phase, code };
     if (code === "ERR_MODULE_NOT_FOUND" || code === "MODULE_NOT_FOUND") {

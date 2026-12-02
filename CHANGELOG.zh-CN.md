@@ -2,6 +2,12 @@
 
 中文 | [English](CHANGELOG.md)
 
+## 网关 0.25.3 / 酒馆插件 0.22.2
+
+- **独立网关 0.25.3**：修复请求中止或断流后控制台长期卡在「1 个进行中的请求」且禁用「停止网关」的问题；分词计数、WebP 编码、有界读取、`gemini-compat`、长输出续写与流式读取均已透传取消信号，`/api/status` 返回进行中请求阶段详情，控制台在 `/api/events` 失败或并发刷新时仍应用 `/api/status` 并响应页面恢复可见事件。同时为流中断日志补充 `upstreamRead`（阶段、已发送字节与底层错误码）诊断，并修复 `gemini-4-argon` 长输出续写结合标签截停及客户端重试时的重复 `POST` 问题。
+- **SillyTavern 插件 0.22.2**：服务端直连代理支持上游 `br` 与 `deflate` 压缩响应解码，对未知编码（如 `zstd`）返回明确的 `unsupported_content_encoding` 错误，完善 HTTP `101 upgrade` 与响应头前 `close` 收尾，并在诊断信息中识别 `Z_BUF_ERROR`、`Z_DATA_ERROR`、`Z_MEM_ERROR`；修复版本比较对 `+build` 与 `-prerelease` 的 SemVer 解析；状态检查 `5` 秒超时自动重试一次并加并发序号防串台，生成成功后清除过期断联警告，纯文本 PayGo 跳过启动静默检查；用户手动停止请求时不再把服务端记到的 `disconnected` 当作「最近错误」弹窗提示；修复打包部署启动前 `503` 读取 `./manifest.json` 版本号的路径回退。
+- **TauriTavern 扩展 0.22.2**：请求省略区域时按模型回落默认区域（`gemini-4-carbon`/`neon`/`hydrogen` 从 `global` 开始，而非统一落到 `us-central1`），且携带区域绑定的 `cachedContent` / `cached_content` 时在 `429` 下保持原区域，不再跨区重发导致缓存失效。[验收说明](docs/VALIDATION.md)
+
 ## SillyTavern 插件 0.22.1
 
 - 修复普通 SillyTavern 直连 Vertex 时的一种断流误报。完整的 HTTP 结束块拆开发送时，旧插件可能提前关闭仍有正文待读的响应。修复后可收全尾段，并继续使用酒馆配置的请求代理。真实断线仍会报错，「最近请求」可查看 HTTP 报文是否完整。[修复前后对照](docs/VALIDATION.md)

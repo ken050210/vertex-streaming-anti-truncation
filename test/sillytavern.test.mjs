@@ -1055,6 +1055,17 @@ test("the extension accepts any server plugin from the compatibility floor up, n
   }
 });
 
+test("server versions ignore build metadata and follow SemVer prerelease precedence", () => {
+  assert.ok(compareVersions("0.3.2+build", "0.3.1") > 0);
+  assert.ok(compareVersions("0.3.1-beta.1", "0.3.1") < 0);
+  assert.equal(compareVersions("0.22.1+git", "0.22.1"), 0);
+  const ordered = ["0.3.1-alpha", "0.3.1-alpha.1", "0.3.1-alpha.beta", "0.3.1-beta.2", "0.3.1-beta.11", "0.3.1-beta-rc.1+git", "0.3.1"];
+  for (let index = 1; index < ordered.length; index++) {
+    assert.ok(compareVersions(ordered[index - 1], ordered[index]) < 0);
+    assert.ok(compareVersions(ordered[index], ordered[index - 1]) > 0);
+  }
+});
+
 test("the closing instruction leaves the tool-result turn that ST's converter merged it into", () => {
   // ST merges consecutive user-role messages, so the tool result and the instruction share a turn.
   const merging = { ...adapters, convertGooglePrompt: messages => ({ system_instruction: { parts: [] }, contents: [

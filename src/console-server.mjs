@@ -56,7 +56,12 @@ export async function createConsole({ store = createSettingsStore(), fetchImpl =
   const assertSeparatePorts = config => { if (server.address()?.port === config.port) throw new SettingsError("Gateway and console must use different ports"); };
   const activeRequests = () => (gateway?.gatewayStats().active || 0) + [...retired].reduce((n, s) => n + s.gatewayStats().active, 0);
   function status() {
-    return { running: Boolean(gateway?.listening), activeRequests: activeRequests(), error: runtimeError,
+    const activeDetails = (gateway?.gatewayStats().requests ?? []).map(r => ({ ...r, port: activeConfig?.port ?? null }));
+    for (const s of retired) {
+      const port = s.address()?.port ?? null;
+      activeDetails.push(...s.gatewayStats().requests.map(r => ({ ...r, port })));
+    }
+    return { running: Boolean(gateway?.listening), activeRequests: activeRequests(), activeDetails, error: runtimeError,
       network: { listenHost: network.listenHost, gatewayPublicUrl: network.gatewayPublicUrl },
       uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000), models: activeConfig?.models || [],
       modelAvailability: gateway?.modelAvailability() || [],

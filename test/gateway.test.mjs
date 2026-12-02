@@ -489,6 +489,36 @@ test("fields Google documents as unsupported are removed before the first submis
   }
 });
 
+test("a mid-stream upstream socket reset logs only safe read diagnostics", { timeout: 5000 }, async t => {
+  let socket;
+  const upstream = http.createServer((request, response) => {
+    socket = request.socket;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(sse({ choices: [{ index: 0, delta: { content: "fixture partial output" } }] }));
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  t.after(() => { upstream.closeAllConnections(); upstream.close(); });
+  const f = await fixture(t, ({ signal }) => fetch(`http://127.0.0.1:${upstream.address().port}`, { signal }),
+    { models: [{ id: MODEL_ID, upstreamModel: UPSTREAM_MODEL, mode: "normal" }] });
+  const response = await f.post({ ...payload, stream: true });
+  const reader = response.body.getReader();
+  const first = await reader.read();
+  assert.ok(first.value.length > 0);
+  socket.destroy();
+  await assert.rejects(async () => { while (!(await reader.read()).done) {} });
+  const [event] = f.events;
+  assert.equal(event.status, 502);
+  assert.equal(event.code, "upstream_protocol_error");
+  const { bytesSent, causeCode } = event.upstreamRead;
+  assert.ok(bytesSent >= first.value.length);
+  assert.ok(["UND_ERR_SOCKET", "ECONNRESET"].includes(causeCode));
+  assert.deepEqual(event.upstreamRead, { stage: "stream-response", bytesSent, causeCode });
+  for (const privateValue of [key, token, payload.messages[0].content, "fixture partial output"]) {
+    assert.ok(!JSON.stringify(event).includes(privateValue));
+  }
+});
+
 test("upstream calls use the configured timeout instead of fetch's fixed 300 s header limit", async t => {
   const slow = http.createServer((request, response) => setTimeout(() => response.end("late"), 1500));
   slow.listen(0, "127.0.0.1"); await once(slow, "listening");

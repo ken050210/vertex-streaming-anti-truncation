@@ -3,7 +3,7 @@ import { transportToolBypassReason } from "../../src/transport-tool-name.mjs";
 
 export const PLUGIN_ID = "vertex-anti-truncation";
 export const tavernDefaultsToGlobal = model => /^gemini-4-(carbon|neon|hydrogen)$/.test(model);
-export const PLUGIN_VERSION = globalThis.window?.__TAURITAVERN__ ? "0.22.0" : "0.22.1";
+export const PLUGIN_VERSION = "0.22.2";
 // The oldest server plugin that understands every request this extension may
 // send (Continue arrived in 0.3.1). SillyTavern updates a Git-installed server
 // plugin on start but not the extension, so a newer server is common.
@@ -26,11 +26,28 @@ export const PLUGIN_PATH = `/api/plugins/${PLUGIN_ID}`;
 export const BODY_LIMIT = 8 * 1024 * 1024;
 
 export function compareVersions(a, b) {
-  const left = a.split(".").map(Number), right = b.split(".").map(Number);
+  const split = version => {
+    const withoutBuild = version.split("+", 1)[0];
+    const separator = withoutBuild.indexOf("-");
+    return separator < 0 ? [withoutBuild] : [withoutBuild.slice(0, separator), withoutBuild.slice(separator + 1)];
+  };
+  const [leftCore, leftPre] = split(a), [rightCore, rightPre] = split(b);
+  const left = leftCore.split(".").map(Number), right = rightCore.split(".").map(Number);
   for (let index = 0; index < 3; index++) {
     if ((left[index] || 0) !== (right[index] || 0)) return (left[index] || 0) - (right[index] || 0);
   }
-  return 0;
+  if (!leftPre || !rightPre) return Number(!leftPre) - Number(!rightPre);
+  const leftIds = leftPre.split("."), rightIds = rightPre.split(".");
+  for (let index = 0; index < Math.min(leftIds.length, rightIds.length); index++) {
+    const leftId = leftIds[index], rightId = rightIds[index];
+    if (leftId === rightId) continue;
+    const leftNumeric = /^\d+$/.test(leftId), rightNumeric = /^\d+$/.test(rightId);
+    if (leftNumeric !== rightNumeric) return leftNumeric ? -1 : 1;
+    if (!leftNumeric) return leftId < rightId ? -1 : 1;
+    const difference = BigInt(leftId) - BigInt(rightId);
+    if (difference !== 0n) return difference < 0n ? -1 : 1;
+  }
+  return leftIds.length - rightIds.length;
 }
 
 // ST registers its tools on every request while function calling is on, so a tool

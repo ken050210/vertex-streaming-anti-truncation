@@ -2,6 +2,12 @@
 
 [中文](CHANGELOG.zh-CN.md) | English
 
+## Gateway 0.25.3 / SillyTavern 0.22.2
+
+- **Gateway 0.25.3**: Fixed the console staying stuck on `1` active request with Stop Gateway disabled after cancellation or stalled streams. Abort signals now propagate through tokenization, WebP encoding, bounded JSON/error reading, `gemini-compat`, `vertex-long-decode`, and explicit stream reads; `/api/status` reports active request stage details, and console `refresh()` applies `/api/status` even if `/api/events` fails or races while also refreshing on `visibilitychange`. Mid-stream errors now log `upstreamRead` diagnostics (`stage`, `bytesSent`, `causeCode`), and `gemini-4-argon` long-decode + tag-stop avoids duplicate continuation `POST` calls after client abort or retry.
+- **SillyTavern plugin 0.22.2**: Added `br` and `deflate` decoding plus explicit `unsupported_content_encoding` rejection (e.g. `zstd`), guarded response teardown on HTTP `101 upgrade` and pre-header `close`, and recognized `Z_BUF_ERROR` / `Z_DATA_ERROR` / `Z_MEM_ERROR` in error diagnostics. Fixed SemVer `+build` and `-prerelease` handling in `compareVersions`, added a timeout retry and sequence guard for `/status` checks, cleared stale backend warnings after successful generations, skipped silent startup checks on text-only PayGo, suppressed false user-stop error banners when a cancelled row pairs with server `disconnected`, and read `./manifest.json` before `../../manifest.json` during startup `503`.
+- **TauriTavern extension 0.22.2**: Omitted regions now follow `tavernDefaultsToGlobal` (`global` for `gemini-4-carbon`/`neon`/`hydrogen` rather than forcing `us-central1`), and requests carrying region-bound `cachedContent` / `cached_content` remain pinned to the primary region on HTTP 429. [Validation](docs/VALIDATION.en.md)
+
 ## SillyTavern plugin 0.22.1
 
 - Fixed a false stream interruption in the direct SillyTavern integration. When a valid HTTP terminator arrived in separate reads, the old client could discard response text still waiting to be decoded. The plugin now drains the complete reply through Tavern's configured request proxy. Actual disconnects still surface as errors, and Recent Requests reports whether the HTTP message was complete. [Before-and-after validation](docs/VALIDATION.en.md)

@@ -11,16 +11,25 @@ export function retryAfterMs(header, minMs = 0) {
 
 export async function readBoundedJson(response, limitBytes,
   onLimit = () => protocolError("upstream_body_limit"),
-  onInvalid = () => protocolError("invalid_upstream_json")) {
+  onInvalid = () => protocolError("invalid_upstream_json"), signal) {
   const reader = response.body?.getReader();
   let text = "";
   if (reader) {
     // Preserve a leading BOM so JSON.parse rejects it as before.
     const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
     let size = 0;
+    const read = () => signal ? new Promise((resolve, reject) => {
+      const abort = () => {
+        void reader.cancel().catch(() => {});
+        reject(signal.reason);
+      };
+      if (signal.aborted) { abort(); return; }
+      signal.addEventListener("abort", abort, { once: true });
+      reader.read().finally(() => signal.removeEventListener("abort", abort)).then(resolve, reject);
+    }) : reader.read();
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await read();
         if (done) break;
         size += value.byteLength;
         if (size > limitBytes) {
@@ -31,9 +40,10 @@ export async function readBoundedJson(response, limitBytes,
       }
       text += decoder.decode();
     } finally {
-      reader.releaseLock();
+      try { reader.releaseLock(); } catch {}
     }
   }
+  signal?.throwIfAborted();
   try { return JSON.parse(text); }
   catch { throw onInvalid(); }
 }
@@ -112,13 +122,16 @@ export function checkCompatibleRejection(body) {
 }
 
 // The HTTP status survives a stalled, malformed or oversized error body.
-export async function readUpstreamError(response, credential) {
+export async function readUpstreamError(response, credential, signal) {
   const limit = 16 * 1024;
   const reader = response.body?.getReader();
   if (!reader) return null;
   let text = "", size = 0, ended = false;
   const decoder = new TextDecoder();
-  const timer = setTimeout(() => reader.cancel().catch(() => {}), 5000);
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  const timer = setTimeout(cancel, 5000);
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener("abort", cancel, { once: true });
   try {
     while (size < limit) {
       const { done, value } = await reader.read();
@@ -127,7 +140,12 @@ export async function readUpstreamError(response, credential) {
       size += value.byteLength;
     }
     text += decoder.decode();
-  } catch { return null; } finally { clearTimeout(timer); reader.cancel().catch(() => {}); }
+  } catch { return null; } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+    cancel();
+  }
+  signal?.throwIfAborted();
   try {
     const body = JSON.parse(text);
     return googleErrorDetail(body, credential) ?? (typeof body?.message === "string" ? googleErrorDetail({ error: body }, credential) : null);

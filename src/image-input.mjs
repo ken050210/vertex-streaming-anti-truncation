@@ -2,6 +2,7 @@
 // No text, images or data URLs are written to disk or diagnostics.
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
+import { waitWithSignal } from './abort.mjs';
 const IMAGE_INPUT_MODES = ['off', 'current-turn', 'all'];
 const fail = (status, code) => Object.assign(new Error(code), { status, code });
 const CJK = '20px RouterCJK';
@@ -82,7 +83,7 @@ export async function prepareImageInput(input, mode = 'off', limitBytes = 8 * 10
   if (chars > 150000) throw fail(413, 'image_input_too_large');
   if (!chars) return { payload: input, metadata };
   signal?.throwIfAborted();
-  const { createCanvas, cjkCovers, emojiCovers } = await renderer();
+  const { createCanvas, cjkCovers, emojiCovers } = await (signal ? waitWithSignal(() => renderer(), signal) : renderer());
   const measure = createCanvas(1,1).getContext('2d');
   const segmenter = new Intl.Segmenter('und', { granularity: 'grapheme' });
   const glyphs = new Map();
@@ -163,7 +164,7 @@ export async function prepareImageInput(input, mode = 'off', limitBytes = 8 * 10
       rows.forEach((line,i)=>layoutLine(ctx,line,70+i*28));
       // In @napi-rs/canvas only quality 100 selects lossless WebP (VP8L); lower values are lossy.
       // Pixels decode identically to PNG; full prose pages are about 1.3-3x smaller, one-line pages slightly larger.
-      const image=await canvas.encode('webp',100);
+      const image = await (signal ? waitWithSignal(() => canvas.encode('webp', 100), signal) : canvas.encode('webp', 100));
       metadata.pages++;metadata.bytes+=image.length;
       if(image.length>4*1024*1024 || metadata.bytes>12*1024*1024 || metadata.bytes*4/3>limitBytes) throw fail(413,'image_input_too_large');
       parts.push({type:'image_url',image_url:{url:'data:image/webp;base64,'+image.toString('base64')}});

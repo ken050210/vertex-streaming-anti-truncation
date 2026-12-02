@@ -2,6 +2,21 @@
 
 [中文](VALIDATION.md) | English
 
+## Gateway 0.25.3 & SillyTavern / TauriTavern 0.22.2 Stability & End-to-End Validation (2026-12-02)
+
+Fixed user-reported regressions from 2026-12-01 to 2026-12-02: stuck `1` active request / disabled Stop Gateway button, spurious backend disconnect warnings, stale error banners after user-initiated Stop, direct-proxy compression/teardown edge cases, duplicate Argon continuation `POST` calls after tag-stop and client retry, and TauriTavern Carbon omitted-region / `cachedContent` failover. Verified in isolated temporary directories on cloud VPS (`tavern-sg`, Ubuntu, Node `v24.16.0`, Docker `29.1.3`, Chromium `1255`, isolated `SillyTavern 1.19.0`) with all temporary artifacts cleaned up and production directories untouched.
+
+| Environment | Scope & Controlled Conditions | Observed Result |
+| --- | --- | --- |
+| Cloud VPS isolated suite & packaging check | `npm run verify` (496 unit tests + 172 release files syntax/leak scan) + `npm run package:sillytavern` + `test/package-sillytavern.test.mjs` (3 tests) | Passed (0 failed, 0 skipped) |
+| Cloud VPS isolated Docker smoke | `docker compose -f compose.yaml -f compose.build.yaml build` and `npm run test:docker` | Passed (non-root read-only rootfs, CJK WebP, persistence, healthcheck, graceful shutdown) |
+| Real Chromium Gateway Console UI (Suite B) | `#setup=...` initial save and reload persistence; controlled stalled SSE showing `1` active request, disabled Stop button, and `stream-response` stage detail; CDP intercept forcing `/api/events` HTTP `500` while `/api/status` succeeds; Stop Gateway button click | Passed: console recovered to `0` active requests and re-enabled Stop during `/api/events` `500`, Stop shut down the gateway, zero unexpected browser errors |
+| Isolated ST `1.19.0` + bundled installer server path (Suites C1 / C3) | Installed via `install.mjs --skip-deps` into an isolated ST copy behind Express `compression()` (`no-transform`), replaying split `0\r\n\r`+`\n` chunked `gzip`, `br`, `deflate`, `global 429 -> us 200`, plus injected `zstd`, HTTP `101`, and truncated `gzip` | Passed: `gzip`/`br`/`deflate`/`429` delivered `RIVER-719` + `[DONE]`; `zstd` returned `502` `unsupported_content_encoding`, HTTP `101` rejected promptly with `502`, truncated `gzip` surfaced `vertex_upstream_body_interrupted` with `Z_BUF_ERROR` |
+| Real Chromium isolated ST `1.19.0` UI (Suite C2) | Panel mount, clean silent startup check, manual readiness check, streaming/tag-stop reload persistence, CDP out-of-order `/status` race (late `503` arriving after `200`), and user Stop (`cancelled` + server `disconnected`) | Passed: ready status stayed intact and Copy Error Report remained hidden after user Stop, zero uncaught exceptions |
+| Packaged TT `tauritavern.mjs` & Argon long-decode single-POST (Suite D) | Loaded packaged `dist/sillytavern/extension/tauritavern.mjs` (omitted Carbon region and `cachedContent` on `429`), plus Argon long-decode + tag-stop + prompt-retry fixture | Passed: omitted Carbon tried `global,eu`, `cachedContent` stayed pinned to `1` request on `429`, Argon ended with `[DONE]`, `argonCalls === 1`, and `active === 0` |
+
+Remaining untested boundaries: no paid Vertex credentials exist in local or accessible VPS user scope so no live paid Vertex model call ran in this round; Android Termux (`Node 24.22.2`) and the native TauriTavern Rust desktop binary were not executed directly on `0.22.2`.
+
 ## Redundancy Cleanup, PayGo 0.6.2 Compatibility Fix & End-to-End Validation (2026-12-02)
 
 Extracted lightweight SillyTavern protocol constants, version comparison, and bypass helpers into [integrations/sillytavern/contract.js](../integrations/sillytavern/contract.js), consolidated duplicated retry-header parsing, bounded JSON reading, console UI state helpers, prompt registry updates, and diagnostic styles, and tightened [the SillyTavern packager](../scripts/package-sillytavern.mjs) to an explicit backend file whitelist.

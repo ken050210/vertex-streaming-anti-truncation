@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { probeBackend } from "../integrations/sillytavern/backend-status.js";
 import { createDiagnostics, formatDiagnostic } from "../integrations/sillytavern/diagnostics-ui.js";
 import { createFetchInterceptor, GENERATE_PATH, PLUGIN_PATH, PLUGIN_VERSION } from "../integrations/sillytavern/shared.js";
 
@@ -9,6 +11,19 @@ const usable = { ...identity, version: "0.20.0", features: [region, "stop-after-
 const request = { model: "gemini-4-carbon", type: "regenerate", chat_completion_source: "vertexai",
   vertexai_auth_mode: "full", vertexai_service_tier: "standard", vertexai_region: "global", max_tokens: 50000,
   stream: true, messages: [{ role: "user", content: "PRIVATE-PROMPT" }] };
+
+test("a status probe retries once after a transient timeout and accepts the second response", async t => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    assert.equal(url, PLUGIN_PATH + "/status");
+    if (++calls === 1) await delay(1000, undefined, { signal });
+    return Response.json(usable);
+  });
+  const result = await probeBackend(() => ({}), false, undefined, false, 30);
+  assert.equal(calls, 2);
+  assert.equal(result.result, "ok");
+  assert.equal(result.version, usable.version);
+});
 
 function client(t, status, options = {}) {
   const records = [], sent = [], probes = [];

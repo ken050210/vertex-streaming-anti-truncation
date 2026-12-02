@@ -135,8 +135,11 @@ async function readInstallation(signal) {
   return receipt;
 }
 
-export async function probeBackend(getHeaders, confirmInstallation = false, signal, checkReceipt = confirmInstallation) {
-  const { evidence, data } = await readDiagnosticEndpoint(PLUGIN_PATH + "/status", getHeaders, 5000, signal);
+export async function probeBackend(getHeaders, confirmInstallation = false, signal, checkReceipt = confirmInstallation, timeoutMs = 5000) {
+  let { evidence, data } = await readDiagnosticEndpoint(PLUGIN_PATH + "/status", getHeaders, timeoutMs, signal);
+  if (evidence.result === "timeout" && !signal?.aborted) {
+    ({ evidence, data } = await readDiagnosticEndpoint(PLUGIN_PATH + "/status", getHeaders, timeoutMs, signal));
+  }
   evidence.minimumVersion = MIN_SERVER_VERSION;
   if (data?.id !== PLUGIN_ID) {
     if (evidence.result === "ok") evidence.result = data?.id ? "wrong-plugin" : "no-id";
