@@ -14,8 +14,11 @@
 | 隔离 ST `1.19.0` + 一键安装包服务端链路（Suite C1 / C3） | 使用真实 `install.mjs --skip-deps` 安装到隔离 ST 副本，启用真实 Express `compression()`（`no-transform`），回放拆包 `0\r\n\r`+`\n` + `gzip`、`br`、`deflate`、`global 429 -> us 200`；并注入 `zstd`、HTTP `101` 与截断 `gzip` | 全部通过：`gzip`/`br`/`deflate`/`429` 均收全 `RIVER-719` 与 `[DONE]`；`zstd` 返回 `502` `unsupported_content_encoding`，HTTP `101` 及时返回 `502`，截断 `gzip` 返回 `vertex_upstream_body_interrupted` 且诊断含 `Z_BUF_ERROR` |
 | 真实 Chromium 隔离 ST `1.19.0` UI 交互（Suite C2） | 挂载面板、静默启动无误报、手动检查就绪、流式与截停配置刷新持久化、CDP 注入 `/status` 乱序竞态（慢 `503` 晚于 `200` 到达）、用户手动停止（`cancelled` + 服务端 `disconnected`） | 全部通过：面板保持就绪状态，用户手动停止后隐藏「复制错误报告」，零未捕获异常 |
 | 打包产物 TT 扩展与 Argon 长输出单次 POST（Suite D） | 加载 `dist/sillytavern/extension` 中的 `tauritavern.mjs`（Carbon 省略地区及 `cachedContent` 遇 `429`），以及模拟 Argon 长输出续写 + 标签截停 + 客户端重试 | 全部通过：Carbon 省略地区顺序为 `global,eu`，带 `cachedContent` 在 `429` 时固定仅发 `1` 次原区请求；Argon 收到 `[DONE]`，`argonCalls === 1`，结束时 `active === 0` |
+| 已发布 Docker `0.25.3` 实时图文 Vertex 验收 | 拉取 `ghcr.io/ken050210/vertex-streaming-anti-truncation:0.25.3`（`sha256:d546d9cd...8854`），执行 `scripts/docker-image-live.mjs --live`（`gemini-3.7-flash-antitruncation` 文字转图，`512` token 上限，禁重试） | 全部通过（`2,182 ms`）：HTTP `200`、返回 `DOCKER_OK`、`imageInput="encoded"`、`transport="tool-transport"`、`restored=true`、`finishReason="stop"`，容器退出清理且凭据只读未改 |
+| 独立网关 `0.25.3` 实时 Vertex 与实流取消恢复 | `scripts/smoke.mjs --live --env` 实测 `gemini-3.7-flash-antitruncation` 非流式与流式；控制台真实流式输出期间（`stream-response`）触发客户端中止并调用 `/api/stop` | 全部通过：非流式与流式均 `restored=true`、`finishReason="stop"`（流式 `6` 次渐进读取，跨度 `452 ms`）；实流中止后 `activeRequests` 归零并正常停服（`6,799 ms`） |
+| 已发布 `SillyTavern 0.22.2` ZIP 实时 Vertex 验收 | 下载 Release 资产 `vertex-anti-truncation-sillytavern-0.22.2.zip`（校验 SHA-256 `0d10c4d8...68e0`）并通过 `install.mjs --skip-deps` 装入隔离 ST `1.19.0`；实测 `gemini-3.7-flash`（流式/缓冲）、`gemini-4-carbon` 流式及实流中途中止恢复 | 全部通过：`/status` 为 `0.22.2`；`ST_LIVE_FLASH_OK`（`1,473 ms`）、`ST_LIVE_CARBON_OK`（`3,186 ms`）、缓冲 `ST_LIVE_BUFFERED_OK`（`restored=true`，`2,103 ms`）；实流中止记录 `disconnected`（`239` 字节），后续请求返回 `ST_AFTER_STOP_OK` |
 
-本次发布未覆盖边界：本地与云端可用作用域内未配置付费 Vertex 凭据，未执行真实 Google 付费模型推理；未在 Android Termux（Node `24.22.2`）真机或原生 TauriTavern Rust 桌面二进制内实跑本版 `0.22.2`。
+本次发布未覆盖边界：Android Termux（`Node 24.22.2`）真机环境与原生 TauriTavern Rust 桌面二进制未直接启动实跑本版 `0.22.2`。
 
 ## 内部冗余重构、PayGo 0.6.2 兼容修复与全链路实测（2026-12-02）
 
