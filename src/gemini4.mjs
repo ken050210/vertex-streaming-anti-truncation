@@ -1,7 +1,7 @@
 // Vertex Gemini 4 Argon: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-argon
 // Keep these rules model-specific; earlier Gemini versions retain their budget semantics.
 export const isGemini4Argon = model => /^(?:google\/|publishers\/google\/models\/)?gemini-4-argon(?:@[a-z0-9-]+)?$/i.test(model || "");
-export const isGemini4Carbon = model => /^(?:google\/|publishers\/google\/models\/)?gemini-4-carbon(?:@[a-z0-9-]+)?$/i.test(model || "");
+const isGemini4Carbon = model => /^(?:google\/|publishers\/google\/models\/)?gemini-4-carbon(?:@[a-z0-9-]+)?$/i.test(model || "");
 export const isGemini4Neon = model => /^(?:google\/|publishers\/google\/models\/)?gemini-4-neon(?:@[a-z0-9-]+)?$/i.test(model || "");
 export const usesGeminiToolIds = model => isGemini4Argon(model) || isGemini4Neon(model);
 const invalid = (code, message) => Object.assign(new Error(message), { status: 400, code });

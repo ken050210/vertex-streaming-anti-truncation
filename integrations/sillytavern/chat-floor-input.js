@@ -1,7 +1,7 @@
 import { prepareUnicodeInput } from "../../src/unicode-input.mjs";
 import { prepareOptimizedInput } from "./optimized-input.js";
-import { BODY_LIMIT } from "./shared.js";
-import { allowedText, depthPresetRanges, formattedSlot, presetFormat, presetRanges, updateMeowWorld } from "./preset-input.js";
+import { BODY_LIMIT } from "./contract.js";
+import { allowedText, depthPresetRanges, formattedSlot, presetFormat, presetRanges, replaceRegistrySection, updateMeowWorld } from "./preset-input.js";
 
 export const chatFloorFormat = mode => /^(unicode|optimized|alternate|table|gbk)-chat$/.exec(mode)?.[1];
 
@@ -231,24 +231,8 @@ export function installChatFloorInput(bridge, { settings, context, report, onEnc
     const registry = body.messages.find((m, i, all) => m.role === "tool" && m.name === "context" && m.tool_call_id === "call_init_context_00" &&
       all[i - 1]?.tool_calls?.some(c => c.id === m.tool_call_id && c.function?.name === "context"));
     if (updateMeowWorld(registry, data, item.world)) changed = true;
-    const heading = "\\n【前情场记状态归档】：\\n";
-    if (item.archive.length && registry?.content?.startsWith("SoliUmbra World Context Registry.\n")) {
-      const at = registry.content.indexOf(heading);
-      // The database archive is the first block; ordinary archives follow it.
-      if (at >= 0 && registry.content.indexOf(heading, at + 1) < 0) {
-        let pos = at + heading.length, prefix = registry.content.slice(0, pos);
-        const remaining = item.archive.map(pair => pair.map(s => JSON.stringify(s).slice(1, -1)));
-        while (remaining.length) {
-          const i = remaining.findIndex(([raw]) => registry.content.startsWith(raw, pos) && registry.content.startsWith("\\n", pos + raw.length));
-          if (i < 0) break;
-          const [raw, encoded] = remaining.splice(i, 1)[0];
-          prefix += encoded; pos += raw.length; changed = true;
-          if (!registry.content.startsWith("\\n\\n", pos)) break;
-          prefix += "\\n\\n"; pos += 4;
-        }
-        registry.content = prefix + registry.content.slice(pos);
-      }
-    }
+    // The database archive is the first block; ordinary archives follow it.
+    if (replaceRegistrySection(registry, "前情场记状态归档", item.archive, { unique: true })) changed = true;
     if (!changed) return init;
     if (item.guide && !init.body.includes("<vat-reading>")) {
       if (typeof data.user_input === "string") data.user_input = item.guide + data.user_input;

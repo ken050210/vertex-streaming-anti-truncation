@@ -4,7 +4,7 @@ import { createTagStop } from "../../src/tag-stop.mjs";
 import { nativeSoliumbra } from "../../src/soliumbra.mjs";
 import { receiptFields } from "../../src/sillytavern.mjs";
 import { restoreBrowserStream } from "../../src/tauritavern.mjs";
-import { BODY_LIMIT, PLUGIN_PATH } from "./shared.js";
+import { BODY_LIMIT, PLUGIN_PATH } from "./contract.js";
 import { googleErrorDetail, upstreamMessage } from "../../src/wire.mjs";
 import { CLIENT_HEADER, clientHeader, DIAGNOSTIC_HEADER } from "./diagnostic-fields.js";
 

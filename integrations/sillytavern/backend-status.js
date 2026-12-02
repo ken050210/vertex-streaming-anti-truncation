@@ -1,4 +1,4 @@
-import { MIN_SERVER_VERSION, PLUGIN_FEATURES, PLUGIN_ID, PLUGIN_PATH, compareVersions } from "./shared.js";
+import { MIN_SERVER_VERSION, PLUGIN_FEATURES, PLUGIN_ID, PLUGIN_PATH, compareVersions } from "./contract.js";
 import { httpRejection, networkCodes, safeVersion } from "./diagnostic-fields.js";
 
 const numericVersion = value => safeVersion(value) && /^\d+(?:\.\d+){1,2}(?:[-+][\w.-]+)?$/.test(value) ? value : undefined;
@@ -114,7 +114,7 @@ export async function readPluginJournal(path, getHeaders, signal) {
   return reply;
 }
 
-export async function readInstallation(signal) {
+async function readInstallation(signal) {
   const asset = name => readDiagnosticEndpoint(new URL("../../" + name, import.meta.url).href, () => ({}), 1500, signal);
   const { evidence, data } = await asset("vertex-installation.json");
   const receipt = { evidence };

@@ -2,6 +2,23 @@
 
 中文 | [English](VALIDATION.en.md)
 
+## 内部冗余重构、PayGo 0.6.2 兼容修复与全链路实测（2026-12-02）
+
+将酒馆扩展与服务端的轻量协议常量、版本比较和旁路判断抽离至 [integrations/sillytavern/contract.js](../integrations/sillytavern/contract.js)，合并了传输重试头解析、有界 JSON 读取、表单状态控件、上下文注册段替换及控制台诊断样式等重复实现，并将服务端一键打包脚本改为显式白名单。[打包脚本](../scripts/package-sillytavern.mjs)
+
+联调前在真实环境对照中发现 `ST-Vertex-PayGo` 0.6.2 启动时把 `globalThis.fetch` 包装为 `vertexPayGoFetchBridge`，而原扩展仅识别旧版 `payGoFetch`，导致先装 PayGo 时无法隐藏多区域编辑器且未识别 PayGo 路由。现统一由 [integrations/sillytavern/shared.js](../integrations/sillytavern/shared.js) 的 `hasPayGo()` 识别旧版 `payGoFetch` 与 0.6.2 就绪接口 `STVertexPayGo.getStatus().ready === true`（未就绪或初始化失败时不误判），并在 [integrations/sillytavern/index.js](../integrations/sillytavern/index.js) 监听 `st-vertex-paygo:ready` 事件同步刷新绑定。[PayGo 回归测试](../test/paygo.test.mjs)
+
+| 验收环境 | 覆盖内容与受控条件 | 实测结果 |
+| --- | --- | --- |
+| 本地单元测试与发布检查 | 472 项离线测试与 172 个发布文件语法、凭据/路径扫描 | 全部通过（0 失败、0 跳过） |
+| 本地 Docker（Compose + 实时图片请求） | 镜像构建、隔离 Compose 冒烟及 `scripts/docker-image-live.mjs --live` | 通过（返回 `DOCKER_OK`） |
+| 本地独立网关 + 真实浏览器 + 受控断流 | 控制台界面、`scripts/smoke.mjs --live`、受控 `mid-stream-disconnect` 与 `unterminated-done` | 全部通过（真实流式/非流式及断流恢复行为正常） |
+| 本地隔离 SillyTavern 1.19.0 | 使用 `install.mjs` 安装本地打包前后端并发起实时流式生成 | 通过（返回 `ST_REAL_OK`） |
+| VPS `TauriTavern 2.5.1-linux-x64-portable`（`Xvfb` + WebKitGTK，Ubuntu 24.04 x64） | 完整仓库扩展加载、重启保留 `buffered` + `global` 备用区、实时 `gemini-3.7-flash`（512 token 上限）流式/非流式，以及受控注入 1 次 TT 格式 HTTP 200 SSE 429 后实连 `global` | 通过：`TT_STREAM_OK`（2,992 ms）、`TT_BUFFERED_OK`（1,994 ms）、`TT_429_FALLBACK_OK`（等待 1,197 ms，`us HTTP 429` → `global HTTP 200`，3,442 ms），零 `browserErrors` |
+| VPS 隔离 `SillyTavern 1.19.0` + `ST-Vertex-PayGo` 0.6.2（前后端） | 修复后重装前后端，覆盖加载互斥、刷新保留、`gemini-3.7-flash` Standard 流式/非流式/文字转图（当前轮，1 页 WebP）及 Flex 流式，外加 `gemini-4-carbon` 经 `/api/plugins/vertex-paygo/native-gemini/generate` 原生流式/非流式（均限 512 token） | 全部通过：`PAYGO_STREAM_OK`、`PAYGO_JSON_OK`、`PAYGO_IMG_OK`（转图 200）、`PAYGO_FLEX_OK`、`PAYGO_G4_STREAM_OK`、`PAYGO_G4_JSON_OK`（`restored=true`） |
+
+本次未覆盖边界：PayGo `Priority` 与 `PayGo Only`、TT 界面内「Git URL 安装/更新」、TT + Gemini 4 多轮客户端工具签名回传，以及 Android / Termux 移动端 WebView。
+
 ## 酒馆插件 0.22.1：直连 Vertex 误报断流（2026-12-01）
 
 在两套 Windows 隔离酒馆上安装插件，通过生成接口读取回复。两套均使用 SillyTavern 1.19.0（`06bde939f`）和 Node 24.22.2。旧版 0.21.1 的服务端指纹为 `8e9eb17dbbc7`，修复版为 `97174caa7b32`。

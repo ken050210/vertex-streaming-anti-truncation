@@ -1,37 +1,24 @@
 import { prepareUnicodeInput } from "../../src/unicode-input.mjs";
 import { inputEncodingMode } from "../../src/optimized-input.mjs";
 import { choiceHeader, prepareOptimizedInput } from "./optimized-input.js";
-import { vertexJsonSchema } from "../../src/vertex-schema.mjs";
-import { SOLIUMBRA_TOOL, soliumbraSchema, transportToolBypassReason, useBuiltinForMeow } from "../../src/transport-tool-name.mjs";
+import { SOLIUMBRA_TOOL, soliumbraSchema, useBuiltinForMeow } from "../../src/transport-tool-name.mjs";
 import { normalizeStopUsageWait, validateTagStopRule } from "../../src/tag-stop-rule.mjs";
 import { createSseParser } from "../../src/wire.mjs";
 import { isMultiRegion, validVertexLocation } from "../../src/vertex-locations.mjs";
 import { CLIENT_HEADER, clientHeader, DIAGNOSTIC_HEADER } from "./diagnostic-fields.js";
 import { observeDelivery } from "./diagnostic-stream.js";
-export const PLUGIN_ID = "vertex-anti-truncation";
-export const tavernDefaultsToGlobal = model => /^gemini-4-(carbon|neon|hydrogen)$/.test(model);
-export const PLUGIN_VERSION = globalThis.window?.__TAURITAVERN__ ? "0.22.0" : "0.22.1";
-// The oldest server plugin that understands every request this extension may
-// send (Continue arrived in 0.3.1). SillyTavern updates a Git-installed server
-// plugin on start but not the extension, so a newer server is common.
-export const MIN_SERVER_VERSION = "0.3.1";
-// Versions change only at releases, so newer abilities are reported by name. A
-// server without "client-tools" rejects client tools and tool history; those keep ST's own route.
-export const TOOLS_FEATURE = "client-tools";
-export const TUCAO_FEATURE = "stop-after-second-tucao";
-const EXEMPT_TAG_FEATURE = "tag-stop-exempt-block";
-export const TAG_STOP_FEATURE = "stop-after-tag-pairs";
-export const NATURAL_STOP_USAGE_FEATURE = "tag-stop-natural-usage";
-export const TRANSPORT_NAME_FEATURE = "preset-transport-tool";
-const MEOW_FEATURE = "meow-compat";
-const SOLIUMBRA_FEATURE = "soliumbra-stream";
-const REGION_FEATURE = "vertex-region-routing";
-export const PLUGIN_FEATURES = [TOOLS_FEATURE, TUCAO_FEATURE, TAG_STOP_FEATURE, EXEMPT_TAG_FEATURE, NATURAL_STOP_USAGE_FEATURE, "image-input-convert", "tag-stop-usage", TRANSPORT_NAME_FEATURE, SOLIUMBRA_FEATURE, MEOW_FEATURE, REGION_FEATURE, "request-diagnostics"];
-export const MODES = ["off", "buffered", "streaming"];
-export const GENERATE_PATH = "/api/backends/chat-completions/generate";
+import { BODY_LIMIT, bypassReason, EXEMPT_TAG_FEATURE, GENERATE_PATH, MEOW_FEATURE, NATURAL_STOP_USAGE_FEATURE, PLUGIN_PATH,
+  REGION_FEATURE, SOLIUMBRA_FEATURE, TAG_STOP_FEATURE, tavernDefaultsToGlobal, TOOLS_FEATURE, TRANSPORT_NAME_FEATURE } from "./contract.js";
+
+export { BODY_LIMIT, bypassReason, compareVersions, GENERATE_PATH, MIN_SERVER_VERSION, MODES, NATURAL_STOP_USAGE_FEATURE, PLUGIN_FEATURES,
+  PLUGIN_ID, PLUGIN_PATH, PLUGIN_VERSION, TAG_STOP_FEATURE, tavernDefaultsToGlobal, TOOLS_FEATURE, TRANSPORT_NAME_FEATURE } from "./contract.js";
+
 const PAYGO_GENERATE_PATH = "/api/plugins/vertex-paygo/native-gemini/generate";
-export const PLUGIN_PATH = `/api/plugins/${PLUGIN_ID}`;
-export const BODY_LIMIT = 8 * 1024 * 1024;
+
+export function hasPayGo() {
+  if (globalThis.fetch?.name === "payGoFetch") return true;
+  return globalThis.STVertexPayGo?.getStatus?.()?.ready === true;
+}
 
 // ST displays error.message in its toast. Keep the same message in the panel,
 // including errors received after the first SSE byte, without teeing the reply.
@@ -66,14 +53,6 @@ async function reportResponse(response, onStatus, trace) {
   return response;
 }
 
-export function compareVersions(a, b) {
-  const left = a.split(".").map(Number), right = b.split(".").map(Number);
-  for (let index = 0; index < 3; index++) {
-    if ((left[index] || 0) !== (right[index] || 0)) return (left[index] || 0) - (right[index] || 0);
-  }
-  return 0;
-}
-
 export function latestUserFloor(chat) {
   if (!Array.isArray(chat)) return "";
   for (let index = chat.length - 1; index >= 0; index--) {
@@ -86,7 +65,7 @@ export function latestUserFloor(chat) {
 
 // Single-floor game cards post no user floor: their front end keeps this turn's
 // input in the chat variable 我的行动 and the preset reads it back with getvar.
-export const ACTION_VARIABLE = "我的行动";
+const ACTION_VARIABLE = "我的行动";
 
 export function latestUserInput(chat, variables) {
   const floor = latestUserFloor(chat);
@@ -95,34 +74,9 @@ export function latestUserInput(chat, variables) {
   return typeof action === "string" ? action : "";
 }
 
-export const usesTools = body => Boolean(body.tools?.length || body.tool_choice != null ||
+const usesTools = body => Boolean(body.tools?.length || body.tool_choice != null ||
   (Array.isArray(body.messages) && body.messages.some(message => message?.role === "tool" || message?.tool_calls?.length || message?.tool_call_id ||
     (Array.isArray(message?.content) && message.content.some(part => part?.type === "tool_calls" || part?.type === "tool_call_id")))));
-
-// ST registers its tools on every request while function calling is on, so a tool
-// that native declarations cannot hold would otherwise fail every reply.
-function nativeTool(tool) {
-  if (tool?.type !== "function" || typeof tool.function?.name !== "string" || !tool.function.name) return false;
-  try { vertexJsonSchema(tool.function.parameters ?? { type: "object", properties: {} }); return true; }
-  catch { return false; }
-}
-
-// Shared by both sides: unsupported requests keep SillyTavern's original route.
-export function bypassReason(body, mode, payGo = false, transportToolName = "", meowCompat = false) {
-  if (mode === "off" || !MODES.includes(mode)) return "disabled";
-  if (body?.chat_completion_source !== "vertexai") return "other-provider";
-  if (body.reverse_proxy && !payGo) return "reverse-proxy";
-  if (!/^gemini-[\w.-]+$/.test(body.model || "") || /image|embedding/i.test(body.model)) return "model";
-  if (body.functions?.length || body.function_call != null) return "existing-tools";
-  if (body.tools != null && (!Array.isArray(body.tools) || !body.tools.every(nativeTool))) return "tool-schema";
-  if (body.json_schema || body.responseSchema || (body.responseMimeType && body.responseMimeType !== "text/plain") ||
-      (body.response_format && body.response_format.type !== "text")) return "structured-output";
-  if ((body.n != null && body.n !== 1) || (body.best_of != null && body.best_of !== 1)) return "multiple-candidates";
-  if (body.enable_web_search) return "web-search";
-  if (body.request_images) return "image-generation";
-  if (Array.isArray(body.messages) && body.messages.some(message => message?.role === "function" || message?.function_call)) return "tool-history";
-  return transportToolBypassReason(body, transportToolName, meowCompat);
-}
 
 // ST 1.19 exposes a settings event, but not a generation-URL override. Intercept
 // only its same-origin Vertex POST; preserve the original fetch for everything else.
@@ -197,7 +151,7 @@ export function createFetchInterceptor(originalFetch, { origin, getMode, getUnic
     const ticket = /^http:\/\/127\.0\.0\.1:\d+\/proxy\/[\w-]+$/.test(body.reverse_proxy ?? "") && Boolean(body.proxy_password);
     const marked = body.__vertexPayGoRequestState;
     const payGo = !direct && (payGoInstalled || marked || url.pathname === PAYGO_GENERATE_PATH
-      || (ticket && typeof globalThis.vertexPayGoGemini4GenerateInterceptor === "function"));
+      || (ticket && typeof globalThis.vertexPayGoGemini4GenerateInterceptor === "function") || hasPayGo());
     const ownPayGoProxy = payGo && (ticket || (marked?.sink === body.reverse_proxy && body.reverse_proxy === "vertex-paygo-blocked://request"));
     const meowSelected = mode !== "off" && getMeowCompat() === true;
     // The preset's final-request hook may be absent. A plain text generation can

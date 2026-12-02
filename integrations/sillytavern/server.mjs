@@ -13,7 +13,7 @@ import { fetchLongDecode, longDecodeUrl } from "../../src/vertex-long-decode.mjs
 import { prepareSillyTavernRequest, restoreSillyTavernResponse, requestError } from "../../src/sillytavern.mjs";
 import { enumToken, googleErrorDetail, sseData, upstreamMessage } from "../../src/wire.mjs";
 import { waitWithSignal } from "../../src/abort.mjs";
-import { BODY_LIMIT, PLUGIN_FEATURES, PLUGIN_ID, PLUGIN_VERSION, tavernDefaultsToGlobal } from "./shared.js";
+import { BODY_LIMIT, PLUGIN_FEATURES, PLUGIN_ID, PLUGIN_VERSION, tavernDefaultsToGlobal } from "./contract.js";
 
 import { loadUsageEstimator } from "./google-usage-estimate.mjs";
 import { configurationProblem, DIAGNOSTIC_HEADER, googleProblem, oauthProblem, systemCodes, upstreamReadProblem } from "./diagnostic-fields.js";
@@ -27,7 +27,7 @@ function imageErrorLocation(error) {
 }
 
 // PayGo owns generation and billing. Its UI only needs our local rasterizer.
-export async function convertImages(request, response) {
+async function convertImages(request, response) {
   if (!request.user?.directories) return response.sendStatus(401);
   const { mode, messages } = request.body ?? {};
   const client = new AbortController();

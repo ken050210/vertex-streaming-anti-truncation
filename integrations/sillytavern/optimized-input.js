@@ -14,7 +14,7 @@ export function prepareOptimizedInput(input, scope, limitBytes, { originalFetch,
 
 export const choiceHeader = "x-vertex-encoding-choice";
 const journalKey = "vertex-auto-encoding-history";
-const formats = { alternate: "隔字 Unicode", table: "高频字表", gbk: "GBK 十六进制" };
+export const ENCODING_FORMATS = { alternate: "隔字 Unicode", table: "高频字表", gbk: "GBK 十六进制" };
 const scopes = { current: "当前输入", recent: "最近两条 AI 与当前输入", all: "全部上下文", chat: "聊天楼层及数据库", "except-preset": "全部上下文（排除预设）" };
 
 export function encodingHistory(store) {
@@ -31,5 +31,5 @@ export function recordEncodingChoice(store, format, scope) {
 }
 
 export function displayEncodingChoice(entry) {
-  return new Date(entry.at).toLocaleString() + " · " + formats[entry.format] + " · " + scopes[entry.scope];
+  return new Date(entry.at).toLocaleString() + " · " + ENCODING_FORMATS[entry.format] + " · " + scopes[entry.scope];
 }

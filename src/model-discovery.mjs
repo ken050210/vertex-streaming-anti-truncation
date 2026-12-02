@@ -1,20 +1,16 @@
 import { customUpstreamModel, normalizeUpstreamModel } from "./model-profiles.mjs";
 import { vertexHost } from "./vertex-locations.mjs";
 import { waitWithSignal } from "./abort.mjs";
+import { readBoundedJson } from "./wire.mjs";
 
 class DiscoveryError extends Error {
   constructor(message, status = 502) { super(message); this.status = status; }
 }
 
-async function readCatalog(response) {
-  const chunks = []; let size = 0;
-  for await (const bytes of response.body ?? []) {
-    size += bytes.length;
-    if (size > 4 * 1024 * 1024) throw new DiscoveryError("Model catalog response is too large");
-    chunks.push(bytes);
-  }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
-  catch { throw new DiscoveryError("Invalid model catalog response"); }
+function readCatalog(response) {
+  return readBoundedJson(response, 4 * 1024 * 1024,
+    () => new DiscoveryError("Model catalog response is too large"),
+    () => new DiscoveryError("Invalid model catalog response"));
 }
 
 // A custom upstream's OpenAI-compatible model list. Names stay exactly as the upstream lists them;

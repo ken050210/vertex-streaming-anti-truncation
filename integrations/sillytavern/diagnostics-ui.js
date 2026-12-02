@@ -1,7 +1,7 @@
 import { configurationProblem, deviceEnvironment, googleProblem, HISTORY_LIMIT, networkCodes, oauthProblem, pluginFrames, requestFields, safeCode, safeVersion, systemCodes, upstreamReadProblem } from "./diagnostic-fields.js";
 import { validVertexLocation } from "../../src/vertex-locations.mjs";
 import { backendFinding, endpointProblem, probeBackend, readDiagnosticEndpoint, readPluginJournal } from "./backend-status.js";
-import { PLUGIN_PATH } from "./shared.js";
+import { PLUGIN_PATH } from "./contract.js";
 import { encodingHistory } from "./optimized-input.js";
 
 const stages = { request: "校验请求", image: "图片转换", configuration: "读取连接配置", authentication: "获取 Google 凭据",

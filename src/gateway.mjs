@@ -22,7 +22,7 @@ import { convertGeminiPrefill, fetchWithGeminiRecovery, compatibilityLogFields }
 import { capGemini4Output, isGemini4Argon, outputLimitHeaders, prepareGeminiThinkingRequest, validateGemini4Connection } from "./gemini4.mjs";
 import { fetchLongDecode, longDecodeUrl } from "./vertex-long-decode.mjs";
 import { documentedUnsupported, dropParams } from "./unsupported-params.mjs";
-import { checkCompatibleRejection, googleErrorDetail, readUpstreamError, sseData, trafficType, upstreamErrorLogFields, upstreamMessage } from "./wire.mjs";
+import { checkCompatibleRejection, googleErrorDetail, readBoundedJson, readUpstreamError, sseData, trafficType, upstreamErrorLogFields, upstreamMessage } from "./wire.mjs";
 import { waitWithSignal } from "./abort.mjs";
 import { createAccountPool } from "./account-pool.mjs";
 import { createTagStop } from "./tag-stop.mjs";
@@ -82,16 +82,9 @@ function readRequest(request, limit, signal) {
 async function readCompletion(response, limit, native, model, transport, stop) {
   const { toolName, schema } = transport;
   let fields;
-  const chunks = [];
-  let total = 0;
-  for await (const bytes of response.body ?? []) {
-    total += bytes.length;
-    if (total > limit) throw new Problem(502, "upstream_body_limit");
-    chunks.push(bytes);
-  }
-  let parsed;
-  try { parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
-  catch { throw new Problem(502, "invalid_upstream_json"); }
+  let parsed = await readBoundedJson(response, limit,
+    () => new Problem(502, "upstream_body_limit"),
+    () => new Problem(502, "invalid_upstream_json"));
   if ((Array.isArray(parsed) ? parsed[0] : parsed)?.error) throw Object.assign(new Problem(502, "upstream_error_object"), { upstreamBody: parsed });
   if (!native) checkCompatibleRejection(parsed);
   if (native) {

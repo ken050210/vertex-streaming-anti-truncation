@@ -4,7 +4,7 @@ import { join } from "node:path";
 import https from "node:https";
 import { DIAGNOSTIC_HEADER, HISTORY_LIMIT, configurationProblem, diagnosticId, networkCodes, pluginFrames, readClientHeader, requestFields, safeCode } from "./diagnostic-fields.js";
 import { enumToken } from "../../src/wire.mjs";
-import { PLUGIN_ID, PLUGIN_VERSION } from "./shared.js";
+import { PLUGIN_ID, PLUGIN_VERSION } from "./contract.js";
 
 const filename = "vertex-anti-truncation-errors.json";
 const writes = new Map();

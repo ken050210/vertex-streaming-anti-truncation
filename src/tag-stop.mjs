@@ -1,7 +1,7 @@
 import { createSseParser, isObject, sseData } from "./wire.mjs";
 import { DEFAULT_STOP_TAG, DEFAULT_STOP_COUNT } from "./tag-stop-rule.mjs";
 
-export const STOP_USAGE_WAIT_MS = 250;
+const STOP_USAGE_WAIT_MS = 250;
 
 export function hasUsageTotals(usage) {
   const count = value => Number.isSafeInteger(value) && value >= 0;

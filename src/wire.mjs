@@ -2,6 +2,42 @@
 // stream rewriters.
 export const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 export const protocolError = code => Object.assign(new Error(code), { code, protocolFailure: true });
+
+export function retryAfterMs(header, minMs = 0) {
+  const after = header ?? "";
+  const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+  return Math.min(2147483647, Math.max(minMs, wait || 0));
+}
+
+export async function readBoundedJson(response, limitBytes,
+  onLimit = () => protocolError("upstream_body_limit"),
+  onInvalid = () => protocolError("invalid_upstream_json")) {
+  const reader = response.body?.getReader();
+  let text = "";
+  if (reader) {
+    // Preserve a leading BOM so JSON.parse rejects it as before.
+    const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limitBytes) {
+          void reader.cancel().catch(() => {});
+          throw onLimit();
+        }
+        text += decoder.decode(value, { stream: true });
+      }
+      text += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+  try { return JSON.parse(text); }
+  catch { throw onInvalid(); }
+}
+
 // Translated native usage and the compatible endpoint report the served tier in different places.
 export const trafficType = usage => usage?.traffic_type ?? usage?.extra_properties?.google?.traffic_type;
 export const sseData = value => `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`;
@@ -108,17 +144,17 @@ export function upstreamErrorLogFields(value) {
 }
 
 // Splits an SSE body into events. onEvent receives every event, comment-only ones
-// included, as { raw, lines, data, event }; data joins the event's data lines.
+// included, as { raw, lines, data, event, terminated }; data joins the event's data lines.
 // Returning false stops parsing, including any later events in the same chunk.
 export function createSseParser(onEvent, maxChars = 2 * 1024 * 1024) {
   const decoder = new TextDecoder();
   let buffer = "", stopped = false;
-  const parse = raw => {
+  const parse = (raw, terminated = true) => {
     const lines = raw.split(/\r\n|\r|\n/);
     const data = lines.filter(line => line === "data" || line.startsWith("data:"))
       .map(line => line.slice(5).replace(/^ /, "")).join("\n");
     const event = lines.find(line => line.startsWith("event:"))?.slice(6).trim();
-    return onEvent({ raw, lines, data, event });
+    return onEvent({ raw, lines, data, event, terminated });
   };
   const drain = (final = false) => {
     let boundary;
@@ -127,14 +163,14 @@ export function createSseParser(onEvent, maxChars = 2 * 1024 * 1024) {
     while ((boundary = /(?:\r\n|\r(?!\n)|\n)(?:\r\n|\r(?!\n)|\n)/.exec(buffer))) {
       if (!final && boundary[0].endsWith("\r") && boundary.index + boundary[0].length === buffer.length) break;
       if (boundary.index > maxChars) throw protocolError("sse_event_limit");
-      if (parse(buffer.slice(0, boundary.index)) === false) { stopped = true; buffer = ""; return; }
+      if (parse(buffer.slice(0, boundary.index), true) === false) { stopped = true; buffer = ""; return; }
       buffer = buffer.slice(boundary.index + boundary[0].length);
     }
     if (buffer.length > maxChars) throw protocolError("sse_event_limit");
   };
   return {
     push(bytes) { if (!stopped) { buffer += decoder.decode(bytes, { stream: true }); drain(); } },
-    finish() { if (!stopped) { buffer += decoder.decode(); drain(true); if (buffer.trim()) parse(buffer); buffer = ""; } },
+    finish() { if (!stopped) { buffer += decoder.decode(); drain(true); if (buffer.trim()) parse(buffer, false); buffer = ""; } },
   };
 }
 

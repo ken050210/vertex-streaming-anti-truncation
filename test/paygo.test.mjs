@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createFetchInterceptor, GENERATE_PATH, PLUGIN_PATH } from "../integrations/sillytavern/shared.js";
+import { createFetchInterceptor, GENERATE_PATH, hasPayGo, PLUGIN_PATH } from "../integrations/sillytavern/shared.js";
 import { prepareImageInput } from "../src/image-input.mjs";
 import { sseData } from "../src/wire.mjs";
+import { prepareTauriTavernRequest, restoreTauriTavernResponse } from "../src/tauritavern.mjs";
 import { presetTextTool } from "./fixtures/preset-text-tool.mjs";
 
 const origin = "http://localhost";
@@ -10,6 +11,84 @@ const nativePath = "/api/plugins/vertex-paygo/native-gemini/generate";
 const body = { chat_completion_source:"vertexai", model:"gemini-4-argon",
   messages:[{role:"user",content:"当前❤"}], max_tokens:130000 };
 const send = (fetch, path, data, signal) => fetch(path,{method:"POST",body:JSON.stringify(data),signal});
+
+for (const [label, globals] of [
+  ["payGoFetch", { fetch: function payGoFetch() {} }],
+  ["STVertexPayGo.ready", { fetch: function vertexPayGoFetchBridge() {}, vertexPayGoGemini4GenerateInterceptor: () => {},
+    STVertexPayGo: { getStatus: () => ({ ready: true }) } }],
+]) {
+  test(`unmarked Vertex requests follow PayGo after ${label} becomes ready`, async t => {
+    const calls = [];
+    const intercept = createFetchInterceptor(async (path, init) => {
+      calls.push(path);
+      if (path === PLUGIN_PATH + "/generate") return Response.json({});
+      const name = JSON.parse(init.body).tools.at(-1).function.name;
+      return Response.json({ responseContent: { parts: [{ functionCall: { name, args: { content: "ready" } } }] } });
+    }, { origin, getMode: () => "buffered" });
+
+    await send(intercept, GENERATE_PATH, body);
+    for (const [key, value] of Object.entries(globals)) {
+      const original = Object.getOwnPropertyDescriptor(globalThis, key);
+      t.after(() => {
+        if (original) Object.defineProperty(globalThis, key, original);
+        else delete globalThis[key];
+      });
+      globalThis[key] = value;
+    }
+    assert.equal(hasPayGo(), true);
+    const response = await send(intercept, GENERATE_PATH, body);
+    assert.deepEqual(calls, [PLUGIN_PATH + "/generate", GENERATE_PATH]);
+    assert.deepEqual((await response.json()).responseContent.parts, [{ text: "ready" }]);
+  });
+}
+
+for (const [label, status] of [
+  ["without STVertexPayGo", undefined],
+  ["when STVertexPayGo reports ready: false", { getStatus: () => ({ ready: false }) }],
+]) {
+  test(`failed PayGo 0.6.2 init ${label} leaves bridge inactive and routes through plugin`, async t => {
+    const bridge = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+    const interceptor = Object.getOwnPropertyDescriptor(globalThis, "vertexPayGoGemini4GenerateInterceptor");
+    const api = Object.getOwnPropertyDescriptor(globalThis, "STVertexPayGo");
+    t.after(() => {
+      if (bridge) Object.defineProperty(globalThis, "fetch", bridge); else delete globalThis.fetch;
+      if (interceptor) Object.defineProperty(globalThis, "vertexPayGoGemini4GenerateInterceptor", interceptor); else delete globalThis.vertexPayGoGemini4GenerateInterceptor;
+      if (api) Object.defineProperty(globalThis, "STVertexPayGo", api); else delete globalThis.STVertexPayGo;
+    });
+    globalThis.fetch = function vertexPayGoFetchBridge() {};
+    globalThis.vertexPayGoGemini4GenerateInterceptor = () => {};
+    if (status) globalThis.STVertexPayGo = status;
+    else delete globalThis.STVertexPayGo;
+    assert.equal(hasPayGo(), false);
+
+    const calls = [];
+    const intercept = createFetchInterceptor(async path => {
+      calls.push(path);
+      return Response.json({});
+    }, { origin, getMode: () => "buffered" });
+    await send(intercept, GENERATE_PATH, body);
+    assert.deepEqual(calls, [PLUGIN_PATH + "/generate"]);
+  });
+}
+
+test("TauriTavern keeps its direct transport with PayGo ready", async t => {
+  t.mock.method(globalThis, "fetch", function vertexPayGoFetchBridge() {});
+  const original = Object.getOwnPropertyDescriptor(globalThis, "STVertexPayGo");
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "STVertexPayGo", original);
+    else delete globalThis.STVertexPayGo;
+  });
+  globalThis.STVertexPayGo = { getStatus: () => ({ ready: true }) };
+  const intercept = createFetchInterceptor(async (path, init) => {
+    assert.equal(path, GENERATE_PATH);
+    const sent = JSON.parse(init.body);
+    assert.equal(sent.stream, true);
+    assert.ok(JSON.parse(sent.custom_include_body).tools.length);
+    return new Response(null, { status: 204 });
+  }, { origin, getMode: () => "buffered", payGoInstalled: true,
+    direct: { prepare: prepareTauriTavernRequest, restore: restoreTauriTavernResponse } });
+  assert.equal((await send(intercept, GENERATE_PATH, body)).status, 204);
+});
 
 test("PayGo owns the marked and prepared generation routes, including image-only requests", async () => {
   for (const state of ["marked","prepared"]) for (const mode of ["off","buffered","streaming"]) {

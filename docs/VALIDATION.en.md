@@ -2,6 +2,23 @@
 
 [中文](VALIDATION.md) | English
 
+## Redundancy Cleanup, PayGo 0.6.2 Compatibility Fix & End-to-End Validation (2026-12-02)
+
+Extracted lightweight SillyTavern protocol constants, version comparison, and bypass helpers into [integrations/sillytavern/contract.js](../integrations/sillytavern/contract.js), consolidated duplicated retry-header parsing, bounded JSON reading, console UI state helpers, prompt registry updates, and diagnostic styles, and tightened [the SillyTavern packager](../scripts/package-sillytavern.mjs) to an explicit backend file whitelist.
+
+Live integration testing against `ST-Vertex-PayGo` 0.6.2 uncovered a compatibility regression: v0.6.2 wraps `globalThis.fetch` with `vertexPayGoFetchBridge` instead of `payGoFetch`, so checking `window.fetch.name === "payGoFetch"` left `payGoInstalled` false when PayGo loaded first. A shared `hasPayGo()` helper in [integrations/sillytavern/shared.js](../integrations/sillytavern/shared.js) now checks `payGoFetch` and the 0.6.2 readiness API `STVertexPayGo.getStatus().ready === true` (avoiding false positives if PayGo leaves its bridge behind after a failed init), while [integrations/sillytavern/index.js](../integrations/sillytavern/index.js) also subscribes to `st-vertex-paygo:ready` to refresh region-editor visibility and transport bindings. [PayGo regression tests](../test/paygo.test.mjs)
+
+| Environment | Scope & Controlled Conditions | Observed Result |
+| --- | --- | --- |
+| Local unit & release checks | 472 unit tests (`npm test`) + 172 release files (`npm run check`) | Passed (0 failed, 0 skipped) |
+| Local Docker (Compose + live image request) | Image build, isolated Compose smoke, and `scripts/docker-image-live.mjs --live` | Passed (`DOCKER_OK`) |
+| Local Gateway + Console + controlled stream faults | Browser console UI, `scripts/smoke.mjs --live`, and controlled `mid-stream-disconnect` / `unterminated-done` | Passed (live streaming/buffered and fault handling verified) |
+| Local isolated SillyTavern 1.19.0 | Bundled `install.mjs` installation and live streaming generation | Passed (`ST_REAL_OK`) |
+| VPS `TauriTavern 2.5.1-linux-x64-portable` (`Xvfb` + WebKitGTK, Ubuntu 24.04 x64) | Full-repo extension load, disk & restart persistence (`buffered` + `global` fallback), live `gemini-3.7-flash` streaming/buffered (512 max tokens), and controlled single TT HTTP 200 SSE 429 injection on `us` retrying live on `global` | Passed: `TT_STREAM_OK` (2,992 ms), `TT_BUFFERED_OK` (1,994 ms), `TT_429_FALLBACK_OK` (1,197 ms wait, `us HTTP 429` -> `global HTTP 200`, 3,442 ms), zero `browserErrors` |
+| VPS isolated `SillyTavern 1.19.0` + `ST-Vertex-PayGo` 0.6.2 (frontend + server) | Re-tested after upgrade-in-place via `install.mjs`: mutual UI hiding, reload persistence, `gemini-3.7-flash` Standard streaming/non-streaming/image-input (`current-turn`, 1 WebP page) & Flex streaming, plus `gemini-4-carbon` via `/api/plugins/vertex-paygo/native-gemini/generate` streaming & non-streaming (all 512 max tokens) | Passed: `PAYGO_STREAM_OK`, `PAYGO_JSON_OK`, `PAYGO_IMG_OK` (image-input 200), `PAYGO_FLEX_OK`, `PAYGO_G4_STREAM_OK`, `PAYGO_G4_JSON_OK` (`restored=true`) |
+
+Remaining untested boundaries: PayGo `Priority` and `PayGo Only` tiers, TauriTavern's in-app Git URL extension manager install/update UI, TT + Gemini 4 multi-turn client tool signatures, and Android / Termux mobile WebViews.
+
 ## SillyTavern 0.22.1 false stream interruptions on direct Vertex requests (2026-12-01)
 
 Two isolated Windows installations ran SillyTavern 1.19.0 at `06bde939f` with Node 24.22.2. Both cases used the plugin’s public generation endpoint. The 0.21.1 server build was `8e9eb17dbbc7` and the patched build was `97174caa7b32`.

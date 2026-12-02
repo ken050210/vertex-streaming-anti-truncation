@@ -247,7 +247,7 @@ SillyTavern 服务端将选中的文本渲染为无损 WebP 页面，系统指�
 
 使用流式模式时，正文随 PayGo 提供的函数参数到达。上游一次性返回完整参数时，正文也会一次到达。PayGo 准备失败或图片转换失败会结束本次请求。
 
-PayGo 0.6.1-pre1 没有分段续写接口。启用 long decode 且 Gemini 4 请求超过单次上限时，面板会提示调整设置。兼容测试使用了同版本的前后端。[PayGo 扩展](https://github.com/mananekoha114/ST-Vertex-PayGo) · [PayGo 服务端](https://github.com/mananekoha114/ST-Vertex-PayGo-Server)
+本扩展在 PayGo 路径下不接管分段续写。启用 long decode 且 Gemini 4 请求超过单次上限时，面板会提示调整设置。兼容测试已覆盖 0.6.1-pre1 与 0.6.2 同版本前后端（含 Standard、Flex 与 Gemini 4 原生路由）。[PayGo 扩展](https://github.com/mananekoha114/ST-Vertex-PayGo) · [PayGo 服务端](https://github.com/mananekoha114/ST-Vertex-PayGo-Server)
 
 ### 查看生成错误
 

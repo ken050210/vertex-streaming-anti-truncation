@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, readdir, writeFile, copyFile, lstat, realpath, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, copyFile, lstat, realpath, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -7,14 +7,18 @@ const root = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const distribution = path.join(root, "dist");
 const output = path.join(distribution, "sillytavern");
 const name = "vertex-anti-truncation";
-const diagnosticFiles = ["diagnostic-fields.js", "diagnostic-stream.js"].map(file => "integrations/sillytavern/" + file);
-const frontend = ["integrations/sillytavern/preset-input.js", "integrations/sillytavern/chat-floor-input.js", ...diagnosticFiles, "integrations/sillytavern/backend-status.js", "integrations/sillytavern/diagnostics-ui.js", "manifest.json", "public/region-editor.js", "public/region-editor.css", "src/vertex-locations.mjs",
+const frontend = ["integrations/sillytavern/preset-input.js", "integrations/sillytavern/chat-floor-input.js", "integrations/sillytavern/contract.js", "integrations/sillytavern/diagnostic-fields.js", "integrations/sillytavern/diagnostic-stream.js", "integrations/sillytavern/backend-status.js", "integrations/sillytavern/diagnostics-ui.js", "manifest.json", "public/region-editor.js", "public/region-editor.css", "src/vertex-locations.mjs",
   "integrations/sillytavern/index.js", "integrations/sillytavern/shared.js", "integrations/sillytavern/meow-stream-preview.js", "integrations/sillytavern/optimized-input.js", "integrations/sillytavern/paygo.js", "integrations/sillytavern/style.css",
   ...["optimized-input", "anti-truncation", "completion-integrity", "completion-stream", "gemini4", "sillytavern", "tag-stop", "tag-stop-rule",
     "tauritavern", "soliumbra", "meow-compat", "transport-tool-name", "unicode-input", "unsupported-params", "vertex-native", "vertex-partial-args", "vertex-protocol", "vertex-schema", "vertex-text-stream", "wire"].map(name => "src/" + name + ".mjs")];
-const backend = ["package.json", "package-lock.json", "assets/fonts/NotoSansCJKsc-Regular.otf", "assets/fonts/OFL.txt", "assets/fonts/NotoColorEmoji.ttf", "assets/fonts/NotoEmoji-OFL.txt", "integrations/sillytavern/server.mjs", "integrations/sillytavern/shared.js", "integrations/sillytavern/optimized-input.js", "integrations/sillytavern/google-usage-estimate.mjs",
-  ...diagnosticFiles, "manifest.json", "integrations/sillytavern/server-entry.mjs", "integrations/sillytavern/server-diagnostics.mjs",
-  ...(await readdir(path.join(root, "src"))).filter(file => file.endsWith(".mjs")).map(file => `src/${file}`)];
+const backendSrc = ["abort", "account-pool", "anti-truncation", "completion-integrity", "completion-stream", "config",
+  "gateway", "gemini-compat", "gemini4", "image-input", "meow-compat", "model-profiles", "optimized-input", "pricing",
+  "region-retry", "sillytavern", "soliumbra", "tag-stop", "tag-stop-rule", "transport-tool-name", "unicode-input", "unsupported-params",
+  "vertex-auth", "vertex-locations", "vertex-long-decode", "vertex-native", "vertex-partial-args", "vertex-protocol",
+  "vertex-schema", "vertex-text-stream", "wire"].map(name => `src/${name}.mjs`);
+const backend = ["package.json", "package-lock.json", "assets/fonts/NotoSansCJKsc-Regular.otf", "assets/fonts/OFL.txt", "assets/fonts/NotoColorEmoji.ttf", "assets/fonts/NotoEmoji-OFL.txt", "integrations/sillytavern/server.mjs", "integrations/sillytavern/google-usage-estimate.mjs",
+  "integrations/sillytavern/contract.js", "integrations/sillytavern/diagnostic-fields.js", "manifest.json", "integrations/sillytavern/server-entry.mjs", "integrations/sillytavern/server-diagnostics.mjs",
+  ...backendSrc];
 const hostPatches = ["chat-floor-input", "chat-database-input", "preset-exclusion", "encoding-choice-monitor"]
   .map(file => `patches/sillytavern/${file}.patch`);
 const notices = ["LICENSE", "NOTICE.md", "LICENSES/Antigravity-gateway-MIT.txt", "docs/SILLYTAVERN.md", ...hostPatches];

@@ -7,8 +7,8 @@ import { wrapNativeTextStream } from "./vertex-text-stream.mjs";
 import { inspectCompletion, guardCompletionStream } from "./completion-integrity.mjs";
 import { completionStream } from "./completion-stream.mjs";
 import { documentedUnsupported } from "./unsupported-params.mjs";
-import { isObject, protocolError, readUpstreamError, sseData, transformSse } from "./wire.mjs";
-import { bypassReason, BODY_LIMIT } from "../integrations/sillytavern/shared.js";
+import { isObject, protocolError, readBoundedJson, readUpstreamError, sseData, transformSse } from "./wire.mjs";
+import { bypassReason, BODY_LIMIT } from "../integrations/sillytavern/contract.js";
 import { isGemini4Argon, gemini4OutputLimit, minimumThinkingLevel, geminiThinkingLevel, gemini4ToolMetadata } from "./gemini4.mjs";
 import { createTagStop, hasUsageTotals } from "./tag-stop.mjs";
 import { normalizeStopUsageWait, validateTagStopRule } from "./tag-stop-rule.mjs";
@@ -194,18 +194,6 @@ export function completedSillyTavernResponse(completion, prepared, usageMetadata
     ...receiptFields(receipt, estimateText, message.content || ""), vertexAntiTruncation: completion.router_anti_truncation, ...(stopAfter ? { vertexStopAfter: stopAfter } : {}) }), { headers: { "content-type": "application/json" } });
 }
 
-async function readJson(response) {
-  const chunks = [];
-  let size = 0;
-  for await (const bytes of response.body ?? []) {
-    size += bytes.length;
-    if (size > BODY_LIMIT) throw protocolError("upstream_body_limit");
-    chunks.push(bytes);
-  }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
-  catch { throw protocolError("invalid_upstream_json"); }
-}
-
 export async function restoreSillyTavernResponse(upstream, prepared, credential, estimateUsage, onNativeFrame) {
   if (!upstream.ok) {
     throw Object.assign(protocolError("vertex_upstream_http_error"), {
@@ -228,7 +216,7 @@ export async function restoreSillyTavernResponse(upstream, prepared, credential,
     const restored = wrapAntiTruncationStream(translated, prepared.toolName, () => {}, prepared.tools, undefined, fields?.hasReply);
     return toSillyTavernStream(guardCompletionStream(restored, () => {}, null, BODY_LIMIT), () => usageMetadata, prepared.model, () => stop?.marker(), undefined, getReceipt, estimateText);
   }
-  const raw = await readJson(upstream);
+  const raw = await readBoundedJson(upstream, BODY_LIMIT);
   if (!stop) onNativeFrame?.(raw);
   usageMetadata = raw.usageMetadata;
   if (fields) { stop?.observe(raw, true); fields(raw); }

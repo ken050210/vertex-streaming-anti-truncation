@@ -2,7 +2,7 @@
 // No text, images or data URLs are written to disk or diagnostics.
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
-export const IMAGE_INPUT_MODES = ['off', 'current-turn', 'all'];
+const IMAGE_INPUT_MODES = ['off', 'current-turn', 'all'];
 const fail = (status, code) => Object.assign(new Error(code), { status, code });
 const CJK = '20px RouterCJK';
 const EMOJI = '20px RouterEmoji';

@@ -1,7 +1,7 @@
-import { displayEncodingChoice, encodingHistory, recordEncodingChoice } from "./optimized-input.js";
+import { displayEncodingChoice, ENCODING_FORMATS, encodingHistory, recordEncodingChoice } from "./optimized-input.js";
 import { chatFloorFormat, installChatFloorInput } from "./chat-floor-input.js";
 import { presetFormat } from "./preset-input.js";
-import { PLUGIN_ID, PLUGIN_PATH, PLUGIN_VERSION, MODES, compareVersions, createFetchInterceptor, latestUserInput } from "./shared.js";
+import { PLUGIN_ID, PLUGIN_PATH, PLUGIN_VERSION, MODES, compareVersions, createFetchInterceptor, hasPayGo, latestUserInput } from "./shared.js";
 import { normalizeStopUsageWait, DEFAULT_STOP_TAG, DEFAULT_STOP_COUNT, validateTagStopRule } from "../../src/tag-stop-rule.mjs";
 import { validateTransportToolName } from "../../src/transport-tool-name.mjs";
 import { inputEncodingMode } from "../../src/optimized-input.mjs";
@@ -102,7 +102,7 @@ function updateStatus(result) {
       return showStatus([(errors[result.error] || `请求失败（${code}）。`) + where + cause, regions].filter(Boolean).join(" "));
   }
   const unicode = result.unicode ? { encoded: result.unicode.method === "all-context" ? `已对全部上下文中的 ${result.unicode.matchedMessages} 条消息转码。` : result.unicode.method === "recent-floors" ? `已在所选楼层范围内对 ${result.unicode.matchedMessages} 条请求消息转码。` : "已对当前用户输入的匹配文本转码。", "floor-not-found": "请求中没有找到所选楼层的原文，按原文发送。", "no-encodable-text": "所选范围没有需要转码的字符。" }[result.unicode.reason] || "" : "";
-  const format = { alternate: "隔字 Unicode", table: "高频字表", gbk: "GBK 十六进制" }[result.unicode?.format];
+  const format = ENCODING_FORMATS[result.unicode?.format];
   const basis = { gemma: "酒馆 Gemma 分词估算", manual: "手动选择", "body-limit": "仅一种格式适用" }[result.unicode?.selection];
   const optimized = format ? format + "（" + basis + "）。" : "";
   const noText = result.image?.mode === "current-turn"
@@ -186,7 +186,7 @@ function mountInputEncoding(panel, saved) {
   render();
 }
 
-function mountTransportOptions(panel, select, saved, payGoInstalled) {
+function mountTransportOptions(panel, select, saved) {
   const options = panel.querySelector("#vertex_transport_options");
   const summary = panel.querySelector("#vertex_transport_summary");
   const stop = panel.querySelector("#vertex_tag_stop");
@@ -212,8 +212,7 @@ function mountTransportOptions(panel, select, saved, payGoInstalled) {
     fields.hidden = !stop.checked;
     // TT always reads SSE. PayGo can also buffer a streamed host reply.
     const streaming = hostStream?.checked ?? context.chatCompletionSettings?.stream_openai;
-    const payGo = payGoInstalled || typeof window.vertexPayGoGemini4GenerateInterceptor === "function";
-    wait.parentElement.hidden = !(direct || (streaming && (select.value === "streaming" || payGo)));
+    wait.parentElement.hidden = !(direct || (streaming && (select.value === "streaming" || payGoInstalled)));
     summary.textContent = stop.checked ? `第 ${count.value} 对 <${tag.value}> 后停止` : "标签截停已关闭";
   }
   select.addEventListener("change", () => { saveSettings({ mode: select.value }); render(); });
@@ -248,7 +247,7 @@ function mountTransportOptions(panel, select, saved, payGoInstalled) {
   });
   hostStream?.addEventListener("change", render);
   if (events.OAI_PRESET_CHANGED_AFTER) context.eventSource.on(events.OAI_PRESET_CHANGED_AFTER, render);
-  render();
+  return render;
 }
 
 function mount() {
@@ -304,15 +303,14 @@ function mount() {
   for (const value of MODES) select.add(new Option(labels[value], value));
   select.value = mode();
   const saved = settings();
-  payGoInstalled ||= !direct && window.fetch.name === "payGoFetch";
+  payGoInstalled ||= !direct && hasPayGo();
   const connection = panel.querySelector(".vertex-connection");
   const actions = connection.querySelector(".vertex-connection-actions");
   status = connection.querySelector("[role=status]");
   mountInputEncoding(panel, saved);
-  mountTransportOptions(panel, select, saved, payGoInstalled);
+  const renderTransportOptions = mountTransportOptions(panel, select, saved);
   const regionPanel = panel.querySelector("#vertex_region_options");
-  regionPanel.hidden = Boolean(payGoInstalled);
-  if (!regionPanel.hidden) {
+  if (!payGoInstalled) {
     const field = id => document.getElementById(id);
     addRegionSuggestions(field("vertexai_region_suggestions"));
     const editor = createRegionEditor(regionPanel, { limit: 2, buttonClass: "menu_button",
@@ -357,8 +355,17 @@ function mount() {
   diagnostics.mount(connection, actions);
   parent.append(panel);
   renderEncodingHistory();
-  enableMeowTransport(payGoInstalled);
-  installTransport(false)(payGoInstalled);
+  function refreshTransport() {
+    regionPanel.hidden = payGoInstalled;
+    renderTransportOptions();
+    enableMeowTransport(payGoInstalled);
+    installTransport(false)(payGoInstalled);
+  }
+  refreshTransport();
+  if (!direct) window.addEventListener("st-vertex-paygo:ready", () => {
+    payGoInstalled ||= hasPayGo();
+    refreshTransport();
+  }, { once: true });
   // A deferred preset regex leaves the legacy HTML comment in the live Markdown.
   // Omit that marker from the preview only; the stored floor keeps its exact text.
   const formatter = context.messageFormatter;
@@ -416,7 +423,7 @@ function installTransport(compat) {
 
 // Preset scripts wrap fetch while ST starts. Observe their final tool declaration
 // inside those wrappers; keep the general transport at its existing APP_READY position.
-let payGoInstalled = !direct && window.fetch.name === "payGoFetch";
+let payGoInstalled = !direct && hasPayGo();
 const enableMeowTransport = installTransport(true);
 
 context.eventSource.on(events.APP_READY ?? events.APP_INITIALIZED, mount);

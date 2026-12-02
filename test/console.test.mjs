@@ -182,9 +182,28 @@ test("console applies and persists the 429 policy, including zero retries", asyn
   }
 });
 
+test("console serves only explicitly allowlisted static assets", async t => {
+  const f = await fixture(t);
+  for (const [type, paths] of [
+    ["text/html", ["/"]],
+    ["text/javascript", ["/app.js", "/region-editor.js", "/wire.mjs", "/model-profiles.mjs"]],
+    ["text/css", ["/app.css", "/region-editor.css"]],
+    ["image/svg+xml", ["/favicon.svg"]],
+  ]) {
+    for (const path of paths) {
+      const response = await fetch(f.base + path);
+      assert.equal(response.status, 200, path);
+      assert.equal(response.headers.get("content-type"), type + "; charset=utf-8", path);
+    }
+  }
+  for (const path of ["/config.mjs", "/src/config.mjs"]) {
+    assert.equal((await fetch(f.base + path)).status, 401, path);
+    assert.equal((await f.api(path)).status, 404, path);
+  }
+});
+
 test("console protects credentials and mutations with local Host, origin, session and CSRF checks", async t => {
   const f = await fixture(t);
-  for (const path of ["/", "/app.js", "/app.css", "/favicon.svg"]) assert.equal((await fetch(f.base + path)).status, 200);
   assert.equal((await fetch(f.base + "/api/config")).status, 401);
   const wrongHostStatus = await new Promise((resolve, reject) => {
     const req = http.get(f.base + "/api/config", { headers: { host: "evil.example", cookie: f.cookie } }, res => { res.resume(); resolve(res.statusCode); });

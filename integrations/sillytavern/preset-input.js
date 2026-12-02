@@ -64,6 +64,32 @@ export function allowedText(value, ranges) {
 // Limit matches to complete entries in those sections. A copy in the preset's
 // rules, in the opening story or in another tool must retain its own origin.
 const registrySections = ["初始常驻世界书基线", "常驻深层世界书设定 (@D1+)", "深层指令与设定 (@D0)"];
+const escapeRegistryEntries = entries => entries.map(pair => pair.map(s => JSON.stringify(s).slice(1, -1)));
+export function replaceRegistrySection(registry, name, entries, { unique = false, escaped = false } = {}) {
+  const content = registry?.content;
+  if (!entries?.length || !content?.startsWith("SoliUmbra World Context Registry.\n")) return false;
+  const marker = "\\n【" + name + "】：\\n";
+  const at = content.indexOf(marker);
+  if (at < 0 || content.indexOf(marker, at + 1) >= 0) return false;
+  const items = escaped ? (unique ? [...entries] : entries) : escapeRegistryEntries(entries);
+  const start = at + marker.length;
+  let pos = start, updated = "", changed = false;
+  const matches = ([raw]) => content.startsWith(raw, pos) && content.startsWith("\\n", pos + raw.length);
+  // A single escaped newline ends the section. Two allow another verified entry.
+  while (items.length) {
+    const match = items.find(matches);
+    if (!match) break;
+    if (unique) items.splice(items.indexOf(match), 1);
+    const [raw, encoded] = match;
+    updated += encoded; pos += raw.length; changed = true;
+    if (!content.startsWith("\\n\\n", pos)) break;
+    updated += "\\n\\n"; pos += 4;
+  }
+  // Worldbook sections historically kept a lone entry whose replacement was empty.
+  if (updated || (unique && changed)) registry.content = content.slice(0, start) + updated + content.slice(pos);
+  return changed;
+}
+
 export function updateMeowWorld(registry, data, entries) {
   if (!entries?.length) return false;
   let changed = false;
@@ -77,22 +103,9 @@ export function updateMeowWorld(registry, data, entries) {
     });
   }
   if (!registry?.content?.startsWith("SoliUmbra World Context Registry.\n")) return changed;
-  const escaped = entries.map(pair => pair.map(s => JSON.stringify(s).slice(1, -1)));
+  const escaped = escapeRegistryEntries(entries);
   for (const name of registrySections) {
-    const marker = "\\n【" + name + "】：\\n";
-    const at = registry.content.indexOf(marker);
-    if (at < 0 || registry.content.indexOf(marker, at + 1) >= 0) continue;
-    let pos = at + marker.length, updated = "";
-    // The next section starts after a single escaped newline. Inside a worldbook
-    // section separate entries use two. Stop at the first unverified boundary.
-    for (;;) {
-      const match = escaped.find(([raw]) => registry.content.startsWith(raw, pos) && registry.content.startsWith("\\n", pos + raw.length));
-      if (!match) break;
-      updated += match[1]; pos += match[0].length; changed = true;
-      if (!registry.content.startsWith("\\n\\n", pos)) break;
-      updated += "\\n\\n"; pos += 4;
-    }
-    if (updated) registry.content = registry.content.slice(0, at + marker.length) + updated + registry.content.slice(pos);
+    if (replaceRegistrySection(registry, name, escaped, { escaped: true })) changed = true;
   }
   return changed;
 }

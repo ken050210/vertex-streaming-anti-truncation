@@ -6,8 +6,8 @@ import { guardCompletionStream } from "./completion-integrity.mjs";
 import { createTagStop } from "./tag-stop.mjs";
 import { capGemini4Output, outputLimitHeaders } from "./gemini4.mjs";
 import { completedSillyTavernResponse, toSillyTavernStream } from "./sillytavern.mjs";
-import { createSseParser, googleErrorDetail, isObject, protocolError, sseData, transformSse, upstreamMessage } from "./wire.mjs";
-import { BODY_LIMIT } from "../integrations/sillytavern/shared.js";
+import { createSseParser, googleErrorDetail, isObject, protocolError, retryAfterMs, sseData, transformSse, upstreamMessage } from "./wire.mjs";
+import { BODY_LIMIT } from "../integrations/sillytavern/contract.js";
 import { requestLocations, validVertexLocation } from "./vertex-locations.mjs";
 
 // TauriTavern replaces SillyTavern's Node server with a Rust backend, so no
@@ -119,11 +119,10 @@ export async function sendTauriRegions(body, configured, send, signal) {
     attempts.push(location + "=" + status);
     if (status !== 429 || location === locations.at(-1)) return { response, attempts: attempts.join(",") };
     void response.body?.cancel().catch(() => {});
-    const after = response.headers.get("retry-after") ?? "";
-    const wait = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+    const waitMs = retryAfterMs(response.headers.get("retry-after"), 1000);
     await new Promise((resolve, reject) => {
       signal?.throwIfAborted();
-      const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, Math.min(2147483647, Math.max(1000, wait || 0)));
+      const timer = setTimeout(() => { signal?.removeEventListener("abort", abort); resolve(); }, waitMs);
       function abort() { clearTimeout(timer); reject(signal.reason); }
       signal?.addEventListener("abort", abort, { once: true });
     });

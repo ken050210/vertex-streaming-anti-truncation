@@ -5,7 +5,7 @@ export const CLIENT_HEADER = "x-vertex-diagnostic-client";
 export const HISTORY_LIMIT = 20;
 export const diagnosticId = value => typeof value === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value) ? value : undefined;
 export const safeCode = value => typeof value === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(value) ? value : undefined;
-export const safeModel = value => typeof value === "string" && /^gemini-[a-z0-9][a-z0-9.-]{0,63}$/.test(value) ? value : undefined;
+const safeModel = value => typeof value === "string" && /^gemini-[a-z0-9][a-z0-9.-]{0,63}$/.test(value) ? value : undefined;
 export const safeVersion = value => typeof value === "string" && /^\d[\w.+-]{0,39}$/.test(value) ? value : undefined;
 export const upstreamReadProblem = "插件读取 Vertex 响应体时中断。";
 

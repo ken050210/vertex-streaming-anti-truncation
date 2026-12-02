@@ -1,4 +1,6 @@
 import { addRegionSuggestions, createRegionEditor } from "./region-editor.js";
+import { createSseParser } from "./wire.mjs";
+import { customUpstreamModel, geminiModelKey, normalizeUpstreamModel } from "./model-profiles.mjs";
 const $ = id => document.getElementById(id);
 // getRandomValues also works when the console is opened over plain LAN HTTP.
 function randomHex(byteLength) {
@@ -6,6 +8,14 @@ function randomHex(byteLength) {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 const authNames = { "service-account": "完整模式 · 服务账号", express: "快速模式 · API Key", "access-token": "临时 OAuth 令牌", custom: "自定义上游 · OpenAI 兼容" };
+const { gateway: gatewayCredential, ...credentialFields } = {
+  gateway: { fieldName: "gatewayKey", domId: "gateway-key", emptyPlaceholder: "至少 16 个可见 ASCII 字符，或生成随机密钥" },
+  "service-account": { fieldName: "serviceAccountJson", label: "服务账号 JSON", domId: "service-account", emptyPlaceholder: "粘贴完整的服务账号 JSON，或导入文件" },
+  express: { fieldName: "apiKey", label: "Express API Key", domId: "api-key", emptyPlaceholder: "输入 Vertex Express API Key" },
+  "access-token": { fieldName: "accessToken", label: "OAuth 令牌", domId: "access-token", emptyPlaceholder: "输入短期 Google OAuth 令牌" },
+  custom: { fieldName: "customApiKey", label: "自定义上游 API Key", domId: "custom-api-key", emptyPlaceholder: "输入上游 API Key" },
+};
+const allCredentialFields = [gatewayCredential, ...Object.values(credentialFields)];
 const tierNames = { standard: "Standard", flex: "Flex", priority: "Priority" };
 const pageNames = { overview: "总览", connection: "连接配置", models: "模型与版本", events: "请求日志", test: "连接测试" };
 const modeNames = { normal: "正常", buffered: "非流式抗截断", streaming: "流式抗截断" };
@@ -202,14 +212,15 @@ function showLogin(expired) {
   if (!$("app-view").hidden) {
     // A lost session keeps the unapplied draft for the next sign-in, without credentials.
     if (expired && state.dirty) {
-      const { gatewayKey, serviceAccountJson, apiKey, accessToken, customApiKey, ...settings } = draft();
+      const settings = draft();
+      for (const { fieldName } of allCredentialFields) delete settings[fieldName];
       state.pendingDraft = { settings, revision: state.config.revision, userLocation: state.userLocation };
     } else state.pendingDraft = null;
     state.dirty = Boolean(state.pendingDraft);
   }
   state.csrf = null; clearInterval(state.timer); state.probe?.abort();
   $("login-view").hidden = false; $("app-view").hidden = true;
-  for (const id of ["gateway-key", "service-account", "api-key", "access-token", "custom-api-key"]) $(id).value = "";
+  for (const { domId } of allCredentialFields) $(domId).value = "";
   setError("login-error", expired ? "登录已过期，请重新登录。" + (state.pendingDraft ? "未应用的修改会在登录后恢复，凭据需重新输入。" : "") : "");
   $("login-key").focus();
   // Setup may have finished in this tab since load, so ask again which key the card should request.
@@ -220,23 +231,23 @@ function loginCopy(setup, keyless = false) {
   $("login-description").textContent = keyless ? "已启用无密钥模式，可直接进入控制台。" : setup ? "请打开启动终端中的首次设置链接，或输入链接中的设置密钥。" : "输入网关密钥，管理你的上游连接。";
   $("login-key").hidden = keyless; $("login-key-label").hidden = keyless; $("login-key").required = !keyless;
 }
-const credentialFields = { "service-account": ["serviceAccountJson", "服务账号 JSON"], express: ["apiKey", "Express API Key"], "access-token": ["accessToken", "OAuth 令牌"], custom: ["customApiKey", "自定义上游 API Key"] };
 // Other modes' credentials stored in settings.json. Before the first save they come from the
 // environment, and that save already keeps only the selected mode's credential.
 const otherCredentials = authMode => state.config?.saved ? Object.entries(credentialFields)
-  .filter(([mode, [name]]) => mode !== authMode && state.config.settings[name + "Set"]).map(([, field]) => field) : [];
+  .filter(([mode, { fieldName }]) => mode !== authMode && state.config.settings[fieldName + "Set"]).map(([, field]) => field) : [];
 function draft() {
   const authMode = document.querySelector('[name="authMode"]:checked').value;
-  const clear = $("clear-other").checked ? otherCredentials(authMode).map(([name]) => name) : [];
+  const gatewayKeyMode = $("gateway-key-mode").value;
+  const clear = $("clear-other").checked ? otherCredentials(authMode) : [];
   // Text left in a hidden credential panel must not replace another mode's stored credential; null deletes it.
-  const credential = (id, mode) => authMode === mode ? $(id).value.trim() : clear.includes(credentialFields[mode][0]) ? null : "";
+  const credentials = Object.fromEntries(Object.entries(credentialFields).map(([mode, field]) => [
+    field.fieldName, mode === authMode ? $(field.domId).value.trim() : clear.includes(field) ? null : "",
+  ]));
   return { authMode,
     serviceTier: document.querySelector('[name="serviceTier"]:checked').value,
     projectId: $("project-id").value.trim(), location: $("location").value.trim(), ...primaryRegions.value,
-    gatewayKeyMode: $("gateway-key-mode").value,
-    gatewayKey: $("gateway-key-mode").value === "none" ? null : $("gateway-key").value.trim(), serviceAccountJson: credential("service-account", "service-account"),
-    apiKey: credential("api-key", "express"), accessToken: credential("access-token", "access-token"),
-    customBaseUrl: $("custom-base-url").value.trim(), customApiKey: credential("custom-api-key", "custom"),
+    gatewayKeyMode, [gatewayCredential.fieldName]: gatewayKeyMode === "none" ? null : $(gatewayCredential.domId).value.trim(),
+    ...credentials, customBaseUrl: $("custom-base-url").value.trim(),
     port: Number($("port").value), timeoutMs: Number($("timeout").value) * 1000, antiTruncation: true, models: state.models.map(m => ({ ...m })),
     meowCompat: $("meow-compat").checked,
     transportToolName: $("transport-tool-name").value.trim(),
@@ -277,7 +288,7 @@ function addAccount(account) {
     row.querySelectorAll("[data-vertex]").forEach(el => { el.hidden = mode.value === "custom"; });
     row.querySelector("[data-custom]").hidden = mode.value !== "custom";
     row.querySelector('[data-field="customBaseUrl"]').disabled = mode.value !== "custom";
-    row.querySelector("[data-credential-label]").textContent = credentialFields[mode.value][1];
+    row.querySelector("[data-credential-label]").textContent = credentialFields[mode.value].label;
   }
   mode.addEventListener("change", () => { secret.value = ""; secret.placeholder = "鉴权方式已更改，请重新输入凭据"; showFields(); });
   row.querySelector(".remove-account").addEventListener("click", () => { row.remove(); $("add-account").disabled = false; updateDraft(); });
@@ -341,7 +352,7 @@ function updateDraft(dirty = true) {
   $("vertex-fields").hidden = custom; $("credential-custom").hidden = !custom; $("tier-options").hidden = custom; $("tier-help-card").hidden = custom;
   const others = otherCredentials(d.authMode);
   $("clear-other-row").hidden = !others.length;
-  $("clear-other-label").textContent = "保存时删除其他鉴权方式已保存的凭据：" + others.map(([, label]) => label).join("、");
+  $("clear-other-label").textContent = "保存时删除其他鉴权方式已保存的凭据：" + others.map(({ label }) => label).join("、");
   $("preview-auth").textContent = authNames[d.authMode]; $("preview-tier").textContent = custom ? "不适用" : tierNames[d.serviceTier];
   $("preview-location-label").textContent = custom ? "上游" : "地区";
   $("preview-location").textContent = (custom ? upstreamHost(d.customBaseUrl) : d.authMode === "express" && !d.projectId ? "由 Express 决定" : $("location").value) || "—"; $("preview-port").textContent = d.port || "—";
@@ -363,9 +374,9 @@ function updateGatewayAccess() {
   const mode = $("gateway-key-mode").value, keyless = mode === "none";
   const needsConfirmation = mode !== "strict" && mode !== state.config.settings.gatewayKeyMode;
   $("gateway-key-field").hidden = keyless;
-  for (const id of ["gateway-key", "generate-key", "copy-key"]) $(id).disabled = keyless;
+  for (const id of [gatewayCredential.domId, "generate-key", "copy-key"]) $(id).disabled = keyless;
   $("gateway-key-help").textContent = (mode === "weak" ? "允许 1–512 个可见 ASCII 字符，不含空格，例如 123456。" : "需要 16–512 个可见 ASCII 字符，不含空格。") + "用于客户端接入和下次登录；已保存的密钥留空保留，不回显。";
-  if (!state.config.settings.gatewayKeySet) $("gateway-key").placeholder = mode === "weak" ? "例如 123456" : "至少 16 个可见 ASCII 字符，或生成随机密钥";
+  if (!state.config.settings.gatewayKeySet) $(gatewayCredential.domId).placeholder = mode === "weak" ? "例如 123456" : gatewayCredential.emptyPlaceholder;
   $("gateway-access-warning").hidden = mode === "strict";
   $("gateway-access-risk").textContent = keyless
     ? "无密钥模式会清除已保存的网关密钥。任何能访问服务的人都可调用模型、查看日志和修改配置，可能产生费用；打开控制台会直接进入。"
@@ -412,15 +423,17 @@ function fillConfig(c = state.config.settings) {
   $("prompt-retry-text").value = c.geminiPromptRetryText || "";
   $("prompt-retry-matches").value = (c.geminiPromptRetryMatches || []).join("\n");
   state.models = c.models.map(m => ({ ...m })); renderModels();
-  for (const [id, name] of [["gateway-key", "gatewayKey"], ["service-account", "serviceAccountJson"], ["api-key", "apiKey"], ["access-token", "accessToken"], ["custom-api-key", "customApiKey"]]) {
-    $(id).value = ""; $(id).placeholder = saved[name + "Set"] ? (state.config.saved ? "已保存 · 留空保留，输入则替换" : "已从环境变量导入 · 留空沿用，输入则替换") : ({ gatewayKey: "至少 16 个可见 ASCII 字符，或生成随机密钥",serviceAccountJson: "粘贴完整的服务账号 JSON，或导入文件", apiKey: "输入 Vertex Express API Key", accessToken: "输入短期 Google OAuth 令牌", customApiKey: "输入上游 API Key" })[name];
+  for (const { domId, fieldName, emptyPlaceholder } of allCredentialFields) {
+    const input = $(domId);
+    input.value = "";
+    input.placeholder = saved[fieldName + "Set"] ? (state.config.saved ? "已保存 · 留空保留，输入则替换" : "已从环境变量导入 · 留空沿用，输入则替换") : emptyPlaceholder;
   }
   $("service-file").value = ""; $("clear-other").checked = false;
   state.dirty = false; $("saved-badge").textContent = state.config.saved ? "已保存到本机" : "尚未保存";
   state.forcedGlobal = false;
   updateDraft(false);
 }
-const isReady = c => Boolean((c.gatewayKeyMode === "none" || c.gatewayKeySet) && c[credentialFields[c.authMode]?.[0] + "Set"]);
+const isReady = c => Boolean((c.gatewayKeyMode === "none" || c.gatewayKeySet) && c[credentialFields[c.authMode]?.fieldName + "Set"]);
 function renderStatus() {
   const s = state.status, c = state.config.settings, current = s.active;
   $("account-status").textContent = s.accounts?.length ? "运行状态：" + s.accounts.map(a => `${a.name}：${a.cooldownRemainingMs > 0 ? `等待 ${Math.ceil(a.cooldownRemainingMs / 1000)} 秒` : "参与轮询"}，连续失败 ${a.failures} 次`).join("；") : "当前未启用轮询。";
@@ -502,17 +515,13 @@ function addModels(upstreams) {
   const next = state.models.map(m => ({ ...m })); let added = 0, skipped = 0;
   const custom = draft().authMode === "custom";
   for (const raw of upstreams) {
-    let id, upstreamModel;
-    if (custom) {
-      // A custom upstream gets the name exactly as written; the client name keeps only allowed characters.
-      upstreamModel = raw.trim();
-      if (!upstreamModel || upstreamModel.length > 200 || /[\u0000-\u001f\u007f]/.test(upstreamModel)) throw new Error(errorMessage("Invalid custom upstream model name"));
-      id = upstreamModel.replace(/^(?:google|models)\//, "").replace(/[^\p{L}\p{N}._@-]+/gu, "-").replace(/^[^\p{L}\p{N}]+|-+$/gu, "") || "model";
-    } else {
-      id = raw.trim().replace(/^(?:google\/|publishers\/google\/models\/)/, "");
-      if (!/^gemini-[a-z0-9][a-z0-9._-]{0,126}(?:@[a-z0-9-]{1,32})?$/.test(id) || id.includes("..")) throw new Error(errorMessage("Invalid upstream Gemini model ID"));
-      upstreamModel = "google/" + id;
-    }
+    let upstreamModel;
+    try { upstreamModel = custom ? customUpstreamModel(raw) : normalizeUpstreamModel(raw); }
+    catch (error) { throw new Error(errorMessage(error.message)); }
+    // A custom upstream gets the name exactly as written; the client name keeps only allowed characters.
+    const id = custom
+      ? upstreamModel.replace(/^(?:google|models)\//, "").replace(/[^\p{L}\p{N}._@-]+/gu, "-").replace(/^[^\p{L}\p{N}]+|-+$/gu, "") || "model"
+      : upstreamModel.slice("google/".length);
     for (const mode of modes) {
       if (next.some(m => m.upstreamModel === upstreamModel && m.mode === mode)) { skipped++; continue; }
       const base = id + ({ normal: "", buffered: "-antitruncation-nonstream", streaming: "-antitruncation-stream" })[mode];
@@ -638,9 +647,9 @@ async function checkUpstreamNames() {
   let listed;
   try { listed = (await api("/api/models/discover", { settings: {} })).ids; }
   catch { return setError("models-name-warning", "已保存，但读不到上游的模型列表，没能核对上游模型名。请自行确认这些名字和上游一致。"); }
-  const key = name => /gemini-[a-z0-9][a-z0-9._-]*/i.exec(name)?.[0].toLowerCase();
   const missing = names.filter(name => !listed.includes(name)).map(name => {
-    const similar = listed.filter(id => key(id) && key(id) === key(name)).slice(0, 3);
+    const key = geminiModelKey(name);
+    const similar = key ? listed.filter(id => geminiModelKey(id) === key).slice(0, 3) : [];
     return name + (similar.length ? `（列表里有：${similar.join("、")}）` : "");
   });
   if (!missing.length) return;
@@ -771,20 +780,29 @@ $("probe-button").addEventListener("click", async () => {
     requestId = response.headers.get("x-request-id");
     const transport = response.headers.get("x-anti-truncation-transport");
     if (stream) {
-      const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
-      for (;;) {
-        const result = await reader.read().catch(interrupted); if (result.done) { buffer += decoder.decode(); break; }
-        buffer += decoder.decode(result.value, { stream: true }); let match, hasContent = false;
-        while ((match = /\r\n\r\n|\n\n/.exec(buffer))) {
-          const raw = buffer.slice(0, match.index); buffer = buffer.slice(match.index + match[0].length);
-          const data = raw.split(/\r?\n/).filter(l => l.startsWith("data:")).map(l => l.slice(5).trimStart()).join("\n");
-          if (!data) continue; if (data === "[DONE]") { done = true; continue; }
-          const chunk = JSON.parse(data); if (chunk.error) throw new Error(chunk.error.message || "上游流式响应返回错误。");
-          for (const choice of chunk.choices || []) { if (choice.delta?.content) { text += choice.delta.content; hasContent = true; } if (choice.finish_reason) finish = choice.finish_reason; }
-          if (chunk.usage) usage = chunk.usage;
-          if (chunk.router_anti_truncation) restored = chunk.router_anti_truncation.restored;
+      const reader = response.body.getReader();
+      let hasContent = false;
+      const parser = createSseParser(({ data, terminated }) => {
+        if (!terminated) return;
+        const payload = data.trim();
+        if (!payload) return;
+        if (payload === "[DONE]") { done = true; return; }
+        const chunk = JSON.parse(payload);
+        if (chunk.error) throw new Error(chunk.error.message || "上游流式响应返回错误。");
+        for (const choice of chunk.choices || []) {
+          if (choice.delta?.content) { text += choice.delta.content; hasContent = true; }
+          if (choice.finish_reason) finish = choice.finish_reason;
         }
+        if (chunk.usage) usage = chunk.usage;
+        if (chunk.router_anti_truncation) restored = chunk.router_anti_truncation.restored;
+      });
+      for (;;) {
+        hasContent = false;
+        const result = await reader.read().catch(interrupted);
+        if (result.done) parser.finish();
+        else parser.push(result.value);
         if (hasContent) { reads++; firstAt ??= performance.now(); lastAt = performance.now(); $("probe-output").textContent = text; }
+        if (result.done) break;
       }
       if (!done) throw new Error("流已中断，未收到结束标志。");
     } else {

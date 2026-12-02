@@ -29,7 +29,7 @@ function renderField(key, field) {
   return "<" + tag + ">\n" + value + (field.closed ? "\n</" + tag + ">" + (key === "think_nya" ? "<!--</think>-->" : "") : "");
 }
 
-export class SoliumbraReply {
+class SoliumbraReply {
   constructor(schema, stop, meowAliases = false) {
     this.schema = schema;
     this.stop = stop;

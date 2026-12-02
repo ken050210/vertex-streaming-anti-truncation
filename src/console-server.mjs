@@ -2,14 +2,22 @@ import http from "node:http";
 import { readFile } from "node:fs/promises";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { buildConfig, buildConnectionConfig, publicSettings } from "./config.mjs";
+import { ACCOUNT_CREDENTIALS, buildConfig, buildConnectionConfig, publicSettings } from "./config.mjs";
 import { createSettingsStore, mergeSettings, SettingsError } from "./settings-store.mjs";
 import { createGatewayServer, upstreamDispatcher } from "./gateway.mjs";
 import { discoverModels } from "./model-discovery.mjs";
 import { loadNetworkConfig, consoleRequestAccess } from "./network-config.mjs";
 
-const assets = new Map([["/", ["index.html", "text/html"]], ["/app.css", ["app.css", "text/css"]], ["/app.js", ["app.js", "text/javascript"]],
-  ["/region-editor.js", ["region-editor.js", "text/javascript"]], ["/region-editor.css", ["region-editor.css", "text/css"]], ["/favicon.svg", ["favicon.svg", "image/svg+xml"]]]);
+const assets = new Map([
+  ["/", ["../public/index.html", "text/html"]],
+  ["/app.css", ["../public/app.css", "text/css"]],
+  ["/app.js", ["../public/app.js", "text/javascript"]],
+  ["/region-editor.js", ["../public/region-editor.js", "text/javascript"]],
+  ["/region-editor.css", ["../public/region-editor.css", "text/css"]],
+  ["/favicon.svg", ["../public/favicon.svg", "image/svg+xml"]],
+  ["/wire.mjs", ["../src/wire.mjs", "text/javascript"]],
+  ["/model-profiles.mjs", ["../src/model-profiles.mjs", "text/javascript"]],
+]);
 const equal = (a, b) => typeof a === "string" && typeof b === "string" && a.length > 0 && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const json = (res, status, body) => { res.writeHead(status, { "content-type": "application/json; charset=utf-8" }); res.end(JSON.stringify(body)); };
 async function readJson(req) {
@@ -35,7 +43,6 @@ async function whileConnected(res, run) {
   res.once("close", abort);
   try { return await run(client.signal); } finally { res.off("close", abort); }
 }
-const AUTH_CREDENTIALS = [["service-account", "serviceAccountJson"], ["express", "apiKey"], ["access-token", "accessToken"], ["custom", "customApiKey"]];
 
 export async function createConsole({ store = createSettingsStore(), fetchImpl = fetch, logger = () => {}, autoStart = true, network = loadNetworkConfig() } = {}) {
   let saved = await store.load();
@@ -86,7 +93,7 @@ export async function createConsole({ store = createSettingsStore(), fetchImpl =
     // The first save starts from environment values, which can hold another mode's credential
     // (for example a system-wide GOOGLE_APPLICATION_CREDENTIALS). Keep only the selected mode's
     // credential unless this save entered the other one.
-    if (!latest.saved) for (const [mode, name] of AUTH_CREDENTIALS) if (next.authMode !== mode && next[name] === latest.settings[name]) next[name] = "";
+    if (!latest.saved) for (const [mode, name] of Object.entries(ACCOUNT_CREDENTIALS)) if (next.authMode !== mode && next[name] === latest.settings[name]) next[name] = "";
     const config = buildConfig(next);
     assertSeparatePorts(config);
     // Bind the replacement first. A port conflict or failed disk write leaves the
@@ -142,7 +149,7 @@ export async function createConsole({ store = createSettingsStore(), fetchImpl =
       const path = new URL(req.url, "http://localhost").pathname;
       if (req.method === "GET" && assets.has(path)) {
         const [file, type] = assets.get(path);
-        const bytes = await readFile(new URL("../public/" + file, import.meta.url));
+        const bytes = await readFile(new URL(file, import.meta.url));
         res.writeHead(200, { "content-type": type + "; charset=utf-8" }); return res.end(bytes);
       }
       const sessionId = /(?:^|;\s*)vertex_console=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || "")?.[1];
