@@ -31,3 +31,20 @@ test("tag stop rejects invalid external rules", () => {
     assert.throws(() => validateTagStopRule(rule), { code: "invalid_tag_stop" });
   }
 });
+
+test("tag stop clips custom single text fields in both partialArgs and full args", () => {
+  const partialStop = createTagStop("submit_story_output", "tucao", 1, "", undefined, "response");
+  const partialFrame = { candidates: [{ content: { parts: [{ functionCall: { name: "submit_story_output",
+    partialArgs: [{ jsonPath: "$.response", stringValue: "正文<tucao>完成</tucao>多余", willContinue: true }], willContinue: true } }] } }] };
+  partialStop.process(partialFrame);
+  assert.equal(partialFrame.candidates[0].content.parts[0].functionCall.partialArgs[0].stringValue, "正文<tucao>完成</tucao>");
+  assert.equal(partialFrame.candidates[0].content.parts[0].functionCall.willContinue, false);
+  assert.equal(partialStop.marker(), "</tucao>");
+
+  const fullStop = createTagStop("submit_story_output", "tucao", 1, "", undefined, "response");
+  const fullFrame = { candidates: [{ content: { parts: [{ functionCall: { name: "submit_story_output",
+    args: { response: "正文<tucao>完成</tucao>多余" } } }] } }] };
+  fullStop.process(fullFrame, true);
+  assert.equal(fullFrame.candidates[0].content.parts[0].functionCall.args.response, "正文<tucao>完成</tucao>");
+  assert.equal(fullStop.marker(), "</tucao>");
+});

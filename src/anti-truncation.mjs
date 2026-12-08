@@ -1,6 +1,6 @@
 import { prepareMeowFields } from "./meow-compat.mjs";
 import { supportsNativeRequest } from "./vertex-native.mjs";
-import { DEFAULT_TRANSPORT_TOOL_NAME, SOLIUMBRA_TOOL, soliumbraSchema, transportToolBypassReason, useBuiltinForMeow } from "./transport-tool-name.mjs";
+import { DEFAULT_TRANSPORT_TOOL_NAME, SOLIUMBRA_TOOL, singleTextField, soliumbraSchema, transportToolBypassReason, useBuiltinForMeow } from "./transport-tool-name.mjs";
 import { SoliumbraArguments } from "./soliumbra.mjs";
 // Restoration failures describe one reply, not the connection, and keep their code.
 import { isObject, protocolError as failure, sseData, trafficType, transformSse } from "./wire.mjs";
@@ -67,16 +67,24 @@ export function prepareAntiTruncation(payload, enabled, streamArguments = false,
             ...(meowCompat ? { meowCompat: true, meowAliases: aliased?.originalNames ?? false } : {}),
             reason: nativeStreaming ? "tool-transport-native-streaming" : "tool-transport" };
     }
-    const nativeStreaming = requested && native && supportsNativeRequest(payload);
     let toolName = transportToolName || DEFAULT_TRANSPORT_TOOL_NAME;
     if (!transportToolName && clientTools.some(tool => typeof tool?.function?.name === "string" && tool.function.name.startsWith(toolName))) {
         toolName = "router_" + Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, "0")).join("");
     }
+    const textField = transportToolName ? singleTextField(transportToolName, clientTools) : "content";
+    const policy = payload.toolConfig?.functionCallingConfig;
+    if (transportToolName && policy?.mode === "ANY" && policy.allowedFunctionNames?.length === 1 &&
+        policy.allowedFunctionNames[0] === transportToolName && Object.keys(payload.toolConfig).length === 1 && Object.keys(policy).length === 2) {
+        const { toolConfig, ...original } = payload;
+        payload = { ...original, tool_choice: { type: "function", function: { name: transportToolName } } };
+    }
+    const nativeStreaming = requested && native && supportsNativeRequest(payload);
     const callable = clientTools.some(tool => tool?.function?.name !== toolName) &&
         payload.tool_choice !== "none" && payload.tool_choice?.type !== "function";
     const text = continuation ? "only the new continuation text" : "the entire user-visible answer";
     return {
         toolName,
+        textField,
         nativeStreaming,
         reason: nativeStreaming ? "tool-transport-native-streaming" : requested ? "tool-transport-buffered-fields" : "tool-transport",
         payload: {
@@ -84,8 +92,8 @@ export function prepareAntiTruncation(payload, enabled, streamArguments = false,
             messages: [...payload.messages, {
                 role: "user",
                 content: (callable
-                    ? `Transport format for this reply: put all user-visible text, if any, in exactly one call of ${toolName}; its content string holds ${text}, preserving all requested formatting, markup, language and sections. ${toolName} only transports text and performs no external action. Call the other tools whenever the task needs them, with or without ${toolName}.`
-                    : `Transport format for this reply: call ${toolName} exactly once. Put ${text} in its content string, preserving all requested formatting, markup, language and sections. The function only transports text and performs no external action.`)
+                    ? `Transport format for this reply: put all user-visible text, if any, in exactly one call of ${toolName}; its ${textField} string holds ${text}, preserving all requested formatting, markup, language and sections. ${toolName} only transports text and performs no external action. Call the other tools whenever the task needs them, with or without ${toolName}.`
+                    : `Transport format for this reply: call ${toolName} exactly once. Put ${text} in its ${textField} string, preserving all requested formatting, markup, language and sections. The function only transports text and performs no external action.`)
                     + " This transport does not change the task. Do not add unsolicited commentary about this transport, tool selection or serialization. Once the requested content is complete, end the call without repeating finished content or adding filler. Preserve repetition explicitly requested by the task."
                     + (continuation ? "\n" + CONTINUATION_INSTRUCTION : ""),
             }],
@@ -104,7 +112,9 @@ export function prepareAntiTruncation(payload, enabled, streamArguments = false,
 // A streaming JSON recognizer. It retains grammar state, a short object key,
 // and at most one escape; the raw argument string is never accumulated.
 class ContentDecoder {
-    constructor() {
+    constructor(field = "content") {
+        this.field = field;
+        this.maxKeyLength = Math.max(32, field.length + 1);
         this.stack = [];
         this.mode = 'normal';
         this.rootStarted = false;
@@ -122,7 +132,7 @@ class ContentDecoder {
     }
     emitChar(ch) {
         if (this.stringKind === 'key') {
-            if (this.key.length < 32) this.key += ch;
+            if (this.key.length < this.maxKeyLength) this.key += ch;
             return;
         }
         if (this.stringKind !== 'content') return;
@@ -241,7 +251,7 @@ class ContentDecoder {
             } else if (frame.type === '[' && frame.state === 'valueOrEnd' && ch === ']') {
                 this.stack.pop(); this.valueDone();
             } else {
-                this.startValue(ch, this.stack.length === 1 && frame.type === '{' && frame.key === 'content');
+                this.startValue(ch, this.stack.length === 1 && frame.type === '{' && frame.key === this.field);
             }
         }
         return this.out;
@@ -264,7 +274,7 @@ export function restoreAntiTruncationCompletion(completion, toolName, stop, sche
             return { ...choice, message: { ...message, content }, finish_reason: stop.marker() ? "stop" : choice.finish_reason };
         }
         if (owned.length !== 1) throw failure("anti_truncation_multiple_calls");
-        const decoder = schema ? new SoliumbraArguments(schema, stop, transport.meowAliases) : new ContentDecoder();
+        const decoder = schema ? new SoliumbraArguments(schema, stop, transport.meowAliases) : new ContentDecoder(transport.textField || "content");
         const args = owned[0].function.arguments;
         if (typeof args !== "string") throw failure("anti_truncation_invalid_arguments");
         let text = decoder.feed(args, stop);
@@ -294,6 +304,7 @@ class StreamRestorer {
         this.toolName = toolName;
         this.tools = new Set(tools.map(tool => tool?.function?.name));
         this.schema = transport.schema ?? soliumbraSchema(toolName, tools);
+        this.textField = transport.textField || singleTextField(toolName, tools) || "content";
         this.longerToolName = [...this.tools].some(name => typeof name === "string" && name !== toolName && name.startsWith(toolName));
         this.choices = new Map();
         this.restored = false;
@@ -312,7 +323,7 @@ class StreamRestorer {
         if (!state.calls.has(index)) {
             if (state.calls.size >= 16) throw failure("anti_truncation_too_many_calls");
             state.calls.set(index, { kind: "unknown", name: "", pending: [], pendingBytes: 0,
-                decoder: this.schema ? new SoliumbraArguments(this.schema, this.stop, this.transport.meowAliases) : new ContentDecoder() });
+                decoder: this.schema ? new SoliumbraArguments(this.schema, this.stop, this.transport.meowAliases) : new ContentDecoder(this.textField) });
         }
         const slot = state.calls.get(index);
         // Real calls are renumbered so the client's tool_calls list has no gap where the

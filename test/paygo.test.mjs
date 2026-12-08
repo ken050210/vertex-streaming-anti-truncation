@@ -228,3 +228,29 @@ test("PayGo usage observers get one native final with clipped text in either fet
     assert.deepEqual(frames.filter(e => e.vertexUsageReceipt).map(e => e.vertexUsageReceipt.final), [true]);
   }
 });
+
+test("PayGo restores custom single text field tools in both streaming and buffered JSON", async () => {
+  const storyTool = { type: "function", function: { name: "submit_story_output",
+    parameters: { type: "object", properties: { response: { type: "string" } }, required: ["response"] } } };
+  for (const stream of [false, true]) {
+    const intercept = createFetchInterceptor(async (_target, init) => {
+      const sent = JSON.parse(init.body);
+      assert.equal(sent.tool_choice.function.name, "submit_story_output");
+      if (!stream) {
+        return Response.json({ responseContent: { role: "model", parts: [{ functionCall: { name: "submit_story_output", args: { response: "非流正文" } } }] },
+          choices: [{ message: { role: "assistant" }, finish_reason: "tool_calls" }] });
+      }
+      return new Response(sseData({ candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "submit_story_output",
+        partialArgs: [{ jsonPath: "$.response", stringValue: "流式正文" }] } }] }, finishReason: "STOP" }] }));
+    }, { origin, getMode: () => "streaming", getTransportToolName: () => "submit_story_output" });
+    const response = await send(intercept, nativePath, { ...body, stream, tools: [storyTool] });
+    if (stream) {
+      const wire = await response.text();
+      assert.match(wire, /流式正文/);
+    } else {
+      const data = await response.json();
+      assert.equal(data.choices[0].message.content, "非流正文");
+      assert.equal(data.vertexAntiTruncation.restored, true);
+    }
+  }
+});

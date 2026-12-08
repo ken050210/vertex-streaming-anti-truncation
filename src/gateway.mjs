@@ -288,7 +288,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
           if (droppedParams.length) response.setHeader("x-gemini-dropped-params", droppedParams.join(","));
           const transport = prepareAntiTruncation(payload, route.mode !== "normal" && config.antiTruncation !== false, route.mode === "streaming",
             { native: !custom, transportToolName: config.transportToolName, meowCompat: config.meowCompat, gatewayRequest: true });
-          const stop = config.tucaoStop && transport.toolName ? createTagStop(transport.toolName, config.stopTag, config.stopCount, config.stopExemptTag) : null;
+          const stop = config.tucaoStop && transport.toolName ? createTagStop(transport.toolName, config.stopTag, config.stopCount, config.stopExemptTag, undefined, transport.textField) : null;
           const buffered = route.mode === "buffered" && Boolean(transport.toolName);
           const upstreamStream = stream && !buffered;
           if (buffered) transport.reason = "tool-transport-buffered";
@@ -398,7 +398,7 @@ export function createGatewayServer(configSource, { fetchImpl = fetch, logger = 
                 const wait = !longDecode && (config.stopUsageWait === "natural" ? "natural" : config.stopUsageWait === "250ms");
                 upstream = stop.stream(upstream, wait, undefined, fields);
               }
-              if (transport.nativeStreaming || fields) upstream = wrapNativeTextStream(upstream, fields ? null : transport.toolName, route.upstreamModel, usage => { audit.trafficType = usage?.trafficType; audit.usage = translateUsage(usage); }, includeUsage, transport.payload.tools, undefined, stop ? undefined : fields);
+              if (transport.nativeStreaming || fields) upstream = wrapNativeTextStream(upstream, fields ? null : transport.toolName, route.upstreamModel, usage => { audit.trafficType = usage?.trafficType; audit.usage = translateUsage(usage); }, includeUsage, transport.payload.tools, undefined, stop ? undefined : fields, undefined, transport.textField);
               else if (native) upstream = wrapNativeStream(upstream, route.id, usage => { audit.trafficType = usage?.traffic_type; audit.usage = usage; }, includeUsage);
               upstream = wrapAntiTruncationStream(upstream, transport.toolName, metadata => Object.assign(audit, metadata), transport.payload.tools, native ? undefined : stop, fields?.hasReply, transport);
               upstream = aliasStream(upstream, route.id, metadata => Object.assign(audit, metadata), includeUsage, stop);

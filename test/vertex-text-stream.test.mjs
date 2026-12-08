@@ -144,3 +144,27 @@ test("native truncation and cancellation cannot become successful completion", a
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(cancelled, true);
 });
+
+test("native partialArgs and full args restore a preset tool's non-content text field", async () => {
+  const customTool = {
+    type: "function",
+    function: {
+      name: "submit_story_output",
+      parameters: { type: "object", properties: { response: { type: "string" } }, required: ["response"] },
+    },
+  };
+  const customWire = call({ name: "submit_story_output", partialArgs: [{ jsonPath: "$.response", stringValue: "第一段", willContinue: true }], willContinue: true }) +
+    call({ partialArgs: [{ jsonPath: "$['response']", stringValue: "第二段" }] }) + finish();
+  const translated = wrapNativeTextStream(new Response(customWire), "submit_story_output", "test", () => {}, true, [customTool]);
+  const restored = await new Response(wrapAntiTruncationStream(translated, "submit_story_output", () => {}, [customTool]).body).text();
+  const records = parse(restored);
+  assert.equal(content(records), "第一段第二段");
+  assert.equal(records.findLast(r => r.router_anti_truncation).router_anti_truncation.restored, true);
+
+  const fullRecords = parse(await new Response(wrapAntiTruncationStream(
+    wrapNativeTextStream(new Response(call({ name: "submit_story_output", args: { response: "整段" } }) + finish()),
+      "submit_story_output", "test", () => {}, true, [customTool]),
+    "submit_story_output", () => {}, [customTool]).body).text());
+  assert.equal(content(fullRecords), "整段");
+  assert.equal(fullRecords.findLast(r => r.router_anti_truncation).router_anti_truncation.restored, true);
+});

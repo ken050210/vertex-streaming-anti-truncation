@@ -91,7 +91,7 @@ export function prepareSillyTavernRequest(request, adapters) {
   if (upstreamStream && native.toolConfig) native.toolConfig.functionCallingConfig.streamFunctionCallArguments = true;
   if (body.vertex_tucao_stop != null && typeof body.vertex_tucao_stop !== "boolean") throw requestError("invalid_tucao_stop");
   const tagStop = body.vertex_tag_stop == null ? null : validateTagStopRule(body.vertex_tag_stop);
-  return { body: native, inputBytes, toolName: prepared.toolName, schema: prepared.schema, meowCompat, meowAliases: prepared.meowAliases, model: body.model, stream: body.stream === true, upstreamStream, mode, continuation, clientTools, tools: prepared.payload.tools, outputLimit,
+  return { body: native, inputBytes, toolName: prepared.toolName, textField: prepared.textField, schema: prepared.schema, meowCompat, meowAliases: prepared.meowAliases, model: body.model, stream: body.stream === true, upstreamStream, mode, continuation, clientTools, tools: prepared.payload.tools, outputLimit,
     waitForStopUsage: !outputLimit?.longDecode && normalizeStopUsageWait(body.vertex_wait_for_stop_usage),
     tucaoStop: tagStop !== null || body.vertex_tucao_stop === true, stopTag: tagStop?.tag, stopCount: tagStop?.count, stopExemptTag: tagStop?.exemptTag };
 }
@@ -200,7 +200,7 @@ export async function restoreSillyTavernResponse(upstream, prepared, credential,
       status: upstream.status, upstreamError: await readUpstreamError(upstream, credential)
     });
   }
-  const stop = prepared.toolName && prepared.tucaoStop ? createTagStop(prepared.toolName, prepared.stopTag, prepared.stopCount, prepared.stopExemptTag, onNativeFrame) : null;
+  const stop = prepared.toolName && prepared.tucaoStop ? createTagStop(prepared.toolName, prepared.stopTag, prepared.stopCount, prepared.stopExemptTag, onNativeFrame, prepared.textField) : null;
   let usageMetadata;
   const getReceipt = () => {
     if (stop?.marker()) return stop.receipt();
@@ -212,8 +212,8 @@ export async function restoreSillyTavernResponse(upstream, prepared, credential,
     if (!upstream.body) throw protocolError("empty_upstream_stream");
     if (stop) upstream = stop.stream(upstream, prepared.waitForStopUsage, undefined, fields);
     const translated = wrapNativeTextStream(upstream, fields ? null : prepared.toolName, prepared.model,
-      usage => { usageMetadata = usage; }, true, prepared.tools, undefined, stop ? undefined : fields, stop ? undefined : onNativeFrame);
-    const restored = wrapAntiTruncationStream(translated, prepared.toolName, () => {}, prepared.tools, undefined, fields?.hasReply);
+      usage => { usageMetadata = usage; }, true, prepared.tools, undefined, stop ? undefined : fields, stop ? undefined : onNativeFrame, prepared.textField);
+    const restored = wrapAntiTruncationStream(translated, prepared.toolName, () => {}, prepared.tools, undefined, fields?.hasReply, { textField: prepared.textField });
     return toSillyTavernStream(guardCompletionStream(restored, () => {}, null, BODY_LIMIT), () => usageMetadata, prepared.model, () => stop?.marker(), undefined, getReceipt, estimateText);
   }
   const raw = await readBoundedJson(upstream, BODY_LIMIT);
@@ -226,7 +226,7 @@ export async function restoreSillyTavernResponse(upstream, prepared, credential,
   const inspected = inspectCompletion(translated);
   if (!inspected.valid) throw protocolError(inspected.reason);
   const completion = fields ? { ...translated, router_anti_truncation: { restored: fields.hasReply() && raw.candidates[0].finishReason === "STOP" } }
-    : prepared.toolName ? restoreAntiTruncationCompletion(translated, prepared.toolName) : translated;
+    : prepared.toolName ? restoreAntiTruncationCompletion(translated, prepared.toolName, undefined, undefined, { textField: prepared.textField }) : translated;
   const restored = inspectCompletion(completion);
   if (!restored.valid) throw protocolError(restored.reason);
   return completedSillyTavernResponse(completion, prepared, usageMetadata, stop?.marker(), undefined, getReceipt, estimateText);

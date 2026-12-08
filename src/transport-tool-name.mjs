@@ -36,9 +36,23 @@ export function validateTransportToolName(name) {
   return name;
 }
 
+export function singleTextField(toolName, tools) {
+  if (!toolName) return "content";
+  const matches = Array.isArray(tools) ? tools.filter(tool => tool?.function?.name === toolName) : [];
+  if (matches.length !== 1 || matches[0].type !== "function") return null;
+  const schema = matches[0].function.parameters;
+  if (schema?.type !== "object" || !schema.properties || typeof schema.properties !== "object" || Array.isArray(schema.properties)) return null;
+  const keys = Object.keys(schema.properties);
+  if (keys.length !== 1) return null;
+  const field = keys[0];
+  if (!/^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(field) || schema.properties[field]?.type !== "string") return null;
+  if (!Array.isArray(schema.required) || schema.required.length !== 1 || schema.required[0] !== field) return null;
+  return field;
+}
+
 // A preset tool is consumed as text. Only claim the one declaration the user
 // selected, with the argument shape understood by both streaming decoders.
-export function transportToolBypassReason({ tools, tool_choice: choice }, targetName = "", meowCompat = false) {
+export function transportToolBypassReason({ tools, tool_choice: choice, toolConfig }, targetName = "", meowCompat = false) {
   if (targetName === "") {
     return choice == null || choice === "auto" || choice === "none" ? null : "tool-choice";
   }
@@ -48,12 +62,12 @@ export function transportToolBypassReason({ tools, tool_choice: choice }, target
     if (choice?.type !== "function" || typeof choice.function?.name !== "string") return "tool-choice";
     if (choice.function.name !== targetName) return "target-tool-choice";
   }
+  const policy = toolConfig?.functionCallingConfig;
+  if (policy?.mode === "NONE") return "target-tool-choice";
+  if (Array.isArray(policy?.allowedFunctionNames) && !policy.allowedFunctionNames.includes(targetName)) return "target-tool-choice";
   const matches = Array.isArray(tools) ? tools.filter(tool => tool?.function?.name === targetName) : [];
   if (!matches.length) return "target-tool-missing";
   if (matches.length === 1 && matches[0].type === "function" && soliumbraSchema(targetName, matches, meowCompat)) return null;
-  const schema = matches[0].function.parameters;
-  if (matches.length !== 1 || matches[0].type !== "function" || schema?.type !== "object" ||
-      schema.properties?.content?.type !== "string" || Object.keys(schema.properties).length !== 1 ||
-      !Array.isArray(schema.required) || schema.required.length !== 1 || schema.required[0] !== "content") return "target-tool-schema";
+  if (!singleTextField(targetName, matches)) return "target-tool-schema";
   return null;
 }

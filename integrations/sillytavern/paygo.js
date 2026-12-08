@@ -70,12 +70,12 @@ export async function sendPayGoRequest({ originalFetch, input, init, body, mode,
 // ST omits Google's finish reason from some non-streaming responses. Preserve
 // the host envelope, usage, and signatures on real tools. Never infer a finish.
 function restorePayGoJson(data, prepared, tagStop) {
-  const { toolName, schema, meowCompat } = prepared;
+  const { toolName, textField, schema, meowCompat } = prepared;
   if (data.error) return data;
   if (data.candidates?.length > 1) throw new Error("unexpected_candidates");
   const candidate = data.candidates?.[0] ?? {content:data.responseContent};
   if (!Array.isArray(candidate.content?.parts)) throw new Error("invalid_upstream_json");
-  const stop = tagStop && createTagStop(toolName, tagStop.tag, tagStop.count, tagStop.exemptTag);
+  const stop = tagStop && createTagStop(toolName, tagStop.tag, tagStop.count, tagStop.exemptTag, undefined, textField);
   let restored = false;
   const frame = { candidates: [candidate], usageMetadata: data.usageMetadata };
   if (schema) {
@@ -99,11 +99,12 @@ function restorePayGoJson(data, prepared, tagStop) {
       Object.assign(data, fields);
     }
   }
+  const field = textField || "content";
   const parts = candidate.content.parts.map(part => {
     if (part.functionCall?.name !== toolName) return part;
-    if (restored || typeof part.functionCall.args?.content !== "string") throw new Error("anti_truncation_invalid_arguments");
+    if (restored || typeof part.functionCall.args?.[field] !== "string") throw new Error("anti_truncation_invalid_arguments");
     restored = true;
-    return {text:part.functionCall.args.content};
+    return {text:part.functionCall.args[field]};
   });
   const content = {...candidate.content, parts};
   candidate.content = data.responseContent = content;

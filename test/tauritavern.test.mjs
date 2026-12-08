@@ -458,3 +458,19 @@ test("everything the extension loads in a WebView avoids Node-only modules", asy
   assert.ok(seen.has(new URL("../src/tauritavern.mjs", import.meta.url).href));
   assert.ok(seen.has(new URL("../src/anti-truncation.mjs", import.meta.url).href));
 });
+
+test("TauriTavern streams and clips a custom single text field tool", async () => {
+  const storyTool = { type: "function", function: { name: "submit_story_output",
+    parameters: { type: "object", properties: { response: { type: "string" } }, required: ["response"] } } };
+  const original = host(name => new Response(
+    call({ name, partialArgs: [{ jsonPath: "$.response", stringValue: "开端<tucao>完</tucao>多余", willContinue: true }], willContinue: true }) + finish() + done));
+  const wrapped = intercept(original, "streaming", {
+    getTransportToolName: () => "submit_story_output",
+    getTagStop: () => ({ tag: "tucao", count: 1 }),
+  });
+  const response = await send(wrapped, { tools: [storyTool] });
+  const wire = await response.text();
+  assert.equal(contents(wire), "开端<tucao>完</tucao>");
+  const included = JSON.parse(original.calls[0].sent.custom_include_body);
+  assert.equal(included.toolConfig.functionCallingConfig.streamFunctionCallArguments, true);
+});

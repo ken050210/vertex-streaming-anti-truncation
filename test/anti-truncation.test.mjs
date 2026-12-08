@@ -335,3 +335,89 @@ test("SSE cancellation cancels the upstream reader and delivers text before comp
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(cancelled, true);
 });
+
+test("single-field preset tools with custom field names (e.g. response) and single-target toolConfig stream and restore", async () => {
+  const storyTool = {
+    type: "function",
+    function: {
+      name: "submit_story_output",
+      description: "Emit the entire reply.",
+      parameters: { type: "object", properties: { response: { type: "string" } }, required: ["response"] },
+    },
+  };
+  const refTool = {
+    type: "function",
+    function: {
+      name: "fetch_manuscript_reference",
+      description: "Retrieve archived manuscript.",
+      parameters: { type: "object", properties: { format: { type: "string" }, scope: { type: "string" } } },
+    },
+  };
+  const history = [
+    { role: "user", content: "hi" },
+    { role: "assistant", content: null, thoughtSignature: "skip_thought_signature_validator", tool_calls: [
+      { id: "call_ref_1", type: "function", function: { name: "fetch_manuscript_reference", arguments: "{}" },
+        signature: "skip_thought_signature_validator", extra_content: { google: { thoughtSignature: "skip_thought_signature_validator" } } },
+    ] },
+    { role: "tool", tool_call_id: "call_ref_1", name: "fetch_manuscript_reference", content: "context" },
+  ];
+  const req = {
+    model: "gemini-2.5-flash",
+    stream: true,
+    messages: history,
+    tools: [storyTool, refTool],
+    toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["submit_story_output"] } },
+  };
+  const prepared = prepareAntiTruncation(req, true, true, { transportToolName: "submit_story_output" });
+  assert.equal(prepared.toolName, "submit_story_output");
+  assert.equal(prepared.textField, "response");
+  assert.equal(prepared.nativeStreaming, true);
+  assert.equal(prepared.reason, "tool-transport-native-streaming");
+  assert.equal(prepared.payload.toolConfig, undefined);
+  assert.deepEqual(prepared.payload.tool_choice, { type: "function", function: { name: "submit_story_output" } });
+  assert.match(prepared.payload.messages.at(-1).content, /its response string/);
+
+  const longField = "custom_" + "x".repeat(33);
+  const longTool = { type: "function", function: { name: "long_emit", parameters: {
+    type: "object", properties: { [longField]: { type: "string" } }, required: [longField],
+  } } };
+  const longPrepared = prepareAntiTruncation({ model: "gemini-2.5-flash", stream: true, messages: [{ role: "user", content: "hi" }], tools: [longTool] },
+    true, true, { transportToolName: "long_emit" });
+  assert.equal(longPrepared.textField, longField);
+
+  const nonstream = restoreAntiTruncationCompletion({
+    choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null,
+      tool_calls: [{ id: "c1", type: "function", function: { name: "submit_story_output", arguments: '{"response":"故事正文"}' } }] } }],
+  }, "submit_story_output", undefined, undefined, { textField: "response" });
+  assert.equal(nonstream.choices[0].message.content, "故事正文");
+  assert.equal(nonstream.choices[0].finish_reason, "stop");
+  assert.equal(nonstream.router_anti_truncation.restored, true);
+
+  const wire = [
+    event({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "submit_story_output", arguments: '{"resp' } }] } }] }),
+    event({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: 'onse":"第一段' } }] } }] }),
+    event({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '第二段"}' } }] }, finish_reason: "tool_calls" }] }),
+    event("[DONE]"),
+  ].join("");
+  const out = parse(await new Response(wrapAntiTruncationStream(new Response(wire), "submit_story_output", () => {}, [storyTool, refTool]).body).text());
+  assert.equal(contents(out), "第一段第二段");
+  assert.equal(out.findLast(r => r.router_anti_truncation).router_anti_truncation.restored, true);
+
+  const longOut = parse(await new Response(wrapAntiTruncationStream(new Response([
+    event({ choices: [{ index: 0, delta: { role: "assistant", tool_calls: [{ index: 0, id: "c2", type: "function", function: { name: "long_emit", arguments: JSON.stringify({ [longField]: "长字段正文" }) } }] }, finish_reason: "tool_calls" }] }),
+    event("[DONE]"),
+  ].join("")), "long_emit", () => {}, [longTool]).body).text());
+  assert.equal(contents(longOut), "长字段正文");
+
+  for (const [patch, reason] of [
+    [{ tools: [{ type: "function", function: { name: "submit_story_output", parameters: { type: "object", properties: { response: { type: "number" } }, required: ["response"] } } }] }, "target-tool-schema"],
+    [{ tools: [{ type: "function", function: { name: "submit_story_output", parameters: { type: "object", properties: { response: { type: "string" } } } } }] }, "target-tool-schema"],
+    [{ tools: [{ type: "function", function: { name: "submit_story_output", parameters: { type: "object", properties: { "bad field": { type: "string" } }, required: ["bad field"] } } }] }, "target-tool-schema"],
+    [{ tools: [storyTool], toolConfig: { functionCallingConfig: { mode: "NONE" } } }, "target-tool-choice"],
+    [{ tools: [storyTool, refTool], toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["fetch_manuscript_reference"] } } }, "target-tool-choice"],
+  ]) {
+    const skipped = prepareAntiTruncation({ ...payload, ...patch }, true, true, { transportToolName: "submit_story_output" });
+    assert.equal(skipped.toolName, null);
+    assert.equal(skipped.reason, reason);
+  }
+});

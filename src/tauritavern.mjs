@@ -44,7 +44,7 @@ export function prepareTauriTavernRequest(body, mode, tagStop, transportToolName
   return {
     body: { ...body, messages: prepared.payload.messages, stream: true,
       custom_include_body: JSON.stringify({ ...included, tools: native.tools, toolConfig: native.toolConfig }) },
-    toolName: prepared.toolName, schema: prepared.schema, meowCompat, meowAliases: prepared.meowAliases, tools: prepared.payload.tools, model: body.model, stream: body.stream === true, upstreamStream, continuation, outputLimit, tagStop,
+    toolName: prepared.toolName, textField: prepared.textField, schema: prepared.schema, meowCompat, meowAliases: prepared.meowAliases, tools: prepared.payload.tools, model: body.model, stream: body.stream === true, upstreamStream, continuation, outputLimit, tagStop,
   };
 }
 
@@ -209,7 +209,7 @@ export async function restoreBrowserStream(response, prepared, signal, tauri = f
     return new Response(JSON.stringify(failure({ code }, detail)), { status: detail?.promptBlocked ? 400 : 502, headers: { "content-type": "application/json" } });
   }
   const rule = prepared.tagStop;
-  const stop = rule && createTagStop(prepared.toolName, rule.tag, rule.count, rule.exemptTag);
+  const stop = rule && createTagStop(prepared.toolName, rule.tag, rule.count, rule.exemptTag, undefined, prepared.textField);
   let usageMetadata, textSignature;
   const getReceipt = () => stop?.marker() ? stop.receipt() : undefined;
   const fields = prepared.schema && nativeSoliumbra(prepared.schema, stop, prepared);
@@ -217,8 +217,8 @@ export async function restoreBrowserStream(response, prepared, signal, tauri = f
   const native = stop ? stop.stream(response, prepared.waitForStopUsage, normalizeError, fields)
     : normalizeError ? normalizeTauriStream(response, normalizeError) : response;
   const translated = wrapNativeTextStream(native, fields ? null : prepared.toolName, prepared.model,
-    usage => { usageMetadata = usage; }, true, prepared.tools, tauri ? undefined : signature => { textSignature = signature; }, stop ? undefined : fields);
-  const restored = guardCompletionStream(wrapAntiTruncationStream(translated, prepared.toolName, () => {}, prepared.tools, undefined, fields?.hasReply), () => {}, null, BODY_LIMIT);
+    usage => { usageMetadata = usage; }, true, prepared.tools, tauri ? undefined : signature => { textSignature = signature; }, stop ? undefined : fields, undefined, prepared.textField);
+  const restored = guardCompletionStream(wrapAntiTruncationStream(translated, prepared.toolName, () => {}, prepared.tools, undefined, fields?.hasReply, { textField: prepared.textField }), () => {}, null, BODY_LIMIT);
   const headers = { ...(prepared.continuation ? { "x-vertex-continuation": "suffix" } : {}), ...outputLimitHeaders(prepared.outputLimit) };
   if (prepared.upstreamStream) {
     return new Response(reportStreamFailure(toSillyTavernStream(restored, () => usageMetadata, prepared.model, stop?.marker, () => textSignature, getReceipt).body, signal),

@@ -1076,3 +1076,42 @@ test("the closing instruction leaves the tool-result turn that ST's converter me
   assert.match(prepared.body.contents.at(-1).parts[0].text, /Transport format/);
   assert.deepEqual(prepared.body.contents.map(content => content.role), ["user", "model", "user", "user"]);
 });
+
+test("preset text tool with custom response field and toolConfig streams and restores in SillyTavern", async () => {
+  const storyTool = { type: "function", function: { name: "submit_story_output",
+    parameters: { type: "object", properties: { response: { type: "string" } }, required: ["response"] } } };
+  const refTool = { type: "function", function: { name: "fetch_manuscript_reference",
+    parameters: { type: "object", properties: { format: { type: "string" }, scope: { type: "string" } } } } };
+  const payload = {
+    ...body,
+    stream: true,
+    vertex_anti_truncation: "streaming",
+    vertex_transport_tool_name: "submit_story_output",
+    vertex_tag_stop: { tag: "tucao", count: 1 },
+    tools: [storyTool, refTool],
+    toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["submit_story_output"] } },
+  };
+  const prepared = prepareSillyTavernRequest(request(payload), adapters);
+  assert.equal(prepared.toolName, "submit_story_output");
+  assert.equal(prepared.textField, "response");
+  assert.equal(prepared.upstreamStream, true);
+  assert.deepEqual(prepared.body.toolConfig.functionCallingConfig,
+    { mode: "ANY", allowedFunctionNames: ["submit_story_output"], streamFunctionCallArguments: true });
+
+  const streamWire = nativeCall({ name: "submit_story_output",
+    partialArgs: [{ jsonPath: "$.response", stringValue: "剧情<tucao>好</tucao>丢弃", willContinue: true }], willContinue: true }) +
+    sseData({ candidates: [{ finishReason: "STOP" }] });
+  const streamed = await restoreSillyTavernResponse(new Response(streamWire, { headers: { "content-type": "text/event-stream" } }), prepared);
+  const restoredWire = await streamed.text();
+  assert.equal(contents(restoredWire), "剧情<tucao>好</tucao>");
+  assert.equal(events(restoredWire).find(e => e.vertexAntiTruncation)?.vertexAntiTruncation.restored, true);
+  assert.equal(events(restoredWire).find(e => e.vertexStopAfter)?.vertexStopAfter, "</tucao>");
+
+  const bufferedPrepared = prepareSillyTavernRequest(request({ ...payload, stream: false, vertex_anti_truncation: "buffered", vertex_tag_stop: undefined }), adapters);
+  const bufferedReply = await restoreSillyTavernResponse(
+    Response.json({ candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "submit_story_output", args: { response: "完整正文" } } }] }, finishReason: "STOP" }] }),
+    bufferedPrepared);
+  const bufferedJson = await bufferedReply.json();
+  assert.equal(bufferedJson.choices[0].message.content, "完整正文");
+  assert.equal(bufferedJson.vertexAntiTruncation.restored, true);
+});

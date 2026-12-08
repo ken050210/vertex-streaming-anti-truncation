@@ -45,7 +45,7 @@ const meowStreams = installMeowStreamPreview(() => SillyTavern.getContext());
 const events = context.eventTypes ?? context.event_types;
 const labels = { off: "关闭（普通 Vertex）", buffered: "非流式抗截断", streaming: "流式抗截断" };
 const reasons = { "existing-tools": "旧版 functions 工具", "tool-choice": "请求指定必须调用工具", "tool-schema": "工具定义无法转为 Vertex 原生格式",
-  "target-tool-missing": "本次请求未声明指定的正文工具", "target-tool-schema": "请检查工具声明是否唯一，以及 content 或 soliumbra_reply 栏目是否符合预设格式",
+  "target-tool-missing": "本次请求未声明指定的正文工具", "target-tool-schema": "请检查工具声明是否唯一，以及单个必填字符串参数或 soliumbra_reply 栏目是否符合预设格式",
   "target-tool-choice": "本次请求禁用了工具或指定了其他工具",
   "server-tools": "服务端插件较旧，不支持工具调用；更新服务端插件后重启酒馆",
   "structured-output": "结构化输出", "multiple-candidates": "多个候选回复",

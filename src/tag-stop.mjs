@@ -1,5 +1,6 @@
 import { createSseParser, isObject, sseData } from "./wire.mjs";
 import { DEFAULT_STOP_TAG, DEFAULT_STOP_COUNT } from "./tag-stop-rule.mjs";
+import { pathKeys } from "./vertex-partial-args.mjs";
 
 const STOP_USAGE_WAIT_MS = 250;
 
@@ -12,7 +13,16 @@ export function hasUsageTotals(usage) {
 // and closing tags can span any number of events; unmatched closings do not count.
 // Structured replies can also feed their rendered text into clip, leaving this
 // reader responsible for cancellation and the optional metering tail.
-export function createTagStop(toolName, tag = DEFAULT_STOP_TAG, count = DEFAULT_STOP_COUNT, exemptTag = "", onNativeFrame) {
+export function createTagStop(toolName, tag = DEFAULT_STOP_TAG, count = DEFAULT_STOP_COUNT, exemptTag = "", onNativeFrame, textField = "content") {
+  const fieldPath = "$." + textField;
+  const isTargetPath = path => {
+    if (path === fieldPath) return true;
+    if (typeof path !== "string" || path[0] !== "$") return false;
+    try {
+      const keys = pathKeys(path);
+      return keys.length === 1 && keys[0] === textField;
+    } catch { return false; }
+  };
   const opening = `<${tag}>`, closing = `</${tag}>`;
   const exemptOpen = exemptTag && `<${exemptTag}>`, exemptClose = exemptTag && `</${exemptTag}>`;
   const tokens = exemptTag ? [opening, closing, exemptOpen, exemptClose] : [opening, closing];
@@ -82,10 +92,10 @@ export function createTagStop(toolName, tag = DEFAULT_STOP_TAG, count = DEFAULT_
       if (call) {
         if (typeof call.name === "string") currentTool = call.name;
         if (currentTool === toolName) {
-          if (typeof call.args?.content === "string") call.args.content = clip(call.args.content, "tool");
+          if (typeof call.args?.[textField] === "string") call.args[textField] = clip(call.args[textField], "tool");
           if (!matched && Array.isArray(call.partialArgs)) {
             for (const [i, arg] of call.partialArgs.entries()) {
-              if (arg.jsonPath !== "$.content" || typeof arg.stringValue !== "string") continue;
+              if (!isTargetPath(arg.jsonPath) || typeof arg.stringValue !== "string") continue;
               arg.stringValue = clip(arg.stringValue, "tool");
               if (matched) {
                 arg.willContinue = false;

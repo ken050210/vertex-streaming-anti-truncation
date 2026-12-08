@@ -774,3 +774,38 @@ test("gateway auto selects a format using its packaged tokenizer and honors a fi
     assert.equal(f.events[0].unicodeInput.mode, expected);
   }
 });
+
+test("gateway streams and clips a custom single text field preset tool with toolConfig", async t => {
+  const storyTool = { type: "function", function: { name: "submit_story_output",
+    parameters: { type: "object", properties: { response: { type: "string" } }, required: ["response"] } } };
+  const refTool = { type: "function", function: { name: "fetch_manuscript_reference",
+    parameters: { type: "object", properties: { format: { type: "string" }, scope: { type: "string" } } } } };
+  const f = await fixture(t, req => {
+    assert.deepEqual(req.json.toolConfig.functionCallingConfig,
+      { mode: "ANY", allowedFunctionNames: ["submit_story_output"], streamFunctionCallArguments: true });
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify({
+          candidates: [{ content: { role: "model", parts: [{ functionCall: { name: "submit_story_output",
+            partialArgs: [{ jsonPath: "$.response", stringValue: "第一段<tucao>停</tucao>尾注", willContinue: true }], willContinue: true } }] } }],
+        }) + "\n\n"));
+        controller.enqueue(new TextEncoder().encode("data: " + JSON.stringify({
+          candidates: [{ finishReason: "STOP" }],
+        }) + "\n\n"));
+        controller.close();
+      },
+    });
+    return new Response(stream, { headers: { "content-type": "text/event-stream" } });
+  }, { transportToolName: "submit_story_output", tucaoStop: true, stopTag: "tucao", stopCount: 1 });
+  const r = await f.post({
+    ...payload,
+    stream: true,
+    tools: [storyTool, refTool],
+    toolConfig: { functionCallingConfig: { mode: "ANY", allowedFunctionNames: ["submit_story_output"] } },
+  });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("x-anti-truncation-transport"), "tool-transport-native-streaming");
+  const wire = await r.text();
+  assert.equal(visible(wire), "第一段<tucao>停</tucao>");
+  assert.equal(f.events[0].antiTruncation.restored, true);
+});

@@ -1,6 +1,7 @@
 import { mapFinishReason, translateUsage, SIGNATURE_ID_PREFIX } from "./vertex-native.mjs";
 import { encodeGemini4ToolId, usesGeminiToolIds } from "./gemini4.mjs";
-import { NativePartialArgs } from "./vertex-partial-args.mjs";
+import { singleTextField } from "./transport-tool-name.mjs";
+import { NativePartialArgs, pathKeys } from "./vertex-partial-args.mjs";
 import { checkPromptFeedback, checkSseError, isObject, protocolError, sseData, transformSse } from "./wire.mjs";
 
 const fail = suffix => { throw protocolError("anti_truncation_native_" + suffix); };
@@ -9,8 +10,15 @@ const fail = suffix => { throw protocolError("anti_truncation_native_" + suffix)
 // emitted whole, including their final thought signature, for ST's tool reader.
 // Google serializes even parallel calls one after another using willContinue.
 // The empty-choices usage chunk follows OpenAI's stream_options.include_usage.
-export function wrapNativeTextStream(response, toolName, model, onNativeUsage = () => {}, includeUsage = true, tools = [], onTextSignature, transformFields, onNativeFrame) {
+export function wrapNativeTextStream(response, toolName, model, onNativeUsage = () => {}, includeUsage = true, tools = [], onTextSignature, transformFields, onNativeFrame, textField) {
   if (!response.ok || !response.body) return response;
+  const field = textField || (toolName ? singleTextField(toolName, tools) : null) || "content";
+  const fieldPath = "$." + field, fieldPrefix = `{${JSON.stringify(field)}:"`;
+  const isTargetPath = path => {
+    if (path === fieldPath) return true;
+    const keys = pathKeys(path);
+    return keys.length === 1 && keys[0] === field;
+  };
   const id = "chatcmpl-" + crypto.randomUUID(), created = Math.floor(Date.now() / 1000);
   const allowed = new Set(tools.map(tool => tool.function?.name));
   let current, calls = 0, realCalls = 0, textCall = false, removedSignature = false, terminal = false, usage;
@@ -61,18 +69,18 @@ export function wrapNativeTextStream(response, toolName, model, onNativeUsage = 
       return;
     }
     if (fc.args != null) {
-      if (current.stringStarted || current.fullArgs || !isObject(fc.args) || typeof fc.args.content !== "string") fail("invalid_args");
+      if (current.stringStarted || current.fullArgs || !isObject(fc.args) || typeof fc.args[field] !== "string") fail("invalid_args");
       current.fullArgs = true; current.stringClosed = true;
       args(emit, JSON.stringify(fc.args));
     }
     for (const part of fc.partialArgs ?? []) {
-      if (!isObject(part) || current.fullArgs || current.stringClosed || part.jsonPath !== "$.content" ||
+      if (!isObject(part) || current.fullArgs || current.stringClosed || !isTargetPath(part.jsonPath) ||
         ["numberValue", "boolValue", "nullValue"].some(key => Object.hasOwn(part, key))) fail("invalid_partial_args");
       // Google can close a streamed string with only its jsonPath. Accept that
       // marker only after a string fragment, so missing values cannot start one.
       const closesString = current.stringStarted && !Object.hasOwn(part, "stringValue") && part.willContinue !== true;
       if (typeof part.stringValue !== "string" && !closesString) fail("invalid_partial_args");
-      if (!current.stringStarted) { args(emit, '{"content":"'); current.stringStarted = true; }
+      if (!current.stringStarted) { args(emit, fieldPrefix); current.stringStarted = true; }
       if (part.stringValue) args(emit, JSON.stringify(part.stringValue).slice(1, -1));
       if (part.willContinue !== true) { args(emit, '"'); current.stringClosed = true; }
     }
