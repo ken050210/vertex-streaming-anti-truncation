@@ -3,7 +3,7 @@ import { transportToolBypassReason } from "../../src/transport-tool-name.mjs";
 
 export const PLUGIN_ID = "vertex-anti-truncation";
 export const tavernDefaultsToGlobal = model => /^gemini-4-(carbon|neon|hydrogen)$/.test(model);
-export const PLUGIN_VERSION = "0.22.2";
+export const PLUGIN_VERSION = "0.22.3";
 // The oldest server plugin that understands every request this extension may
 // send (Continue arrived in 0.3.1). SillyTavern updates a Git-installed server
 // plugin on start but not the extension, so a newer server is common.

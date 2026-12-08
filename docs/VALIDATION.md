@@ -2,6 +2,19 @@
 
 中文 | [English](VALIDATION.en.md)
 
+## 网关 0.25.4 与酒馆 / TT 插件 0.22.3 自定义单字段正文工具验收（2026-12-08）
+
+为兼容仅含单个必填字符串字段的预设正文工具（如 `submit_story_output` 及其必填字段 `response`）及附带辅助工具和单目标 `toolConfig.functionCallingConfig.allowedFunctionNames` 的请求，完成本地全量检查与云端 VPS（`tavern-sg`，隔离 `SillyTavern 1.19.0`，Node `v24.16.0`）实测；临时隔离目录测完即删，未影响生产酒馆进程与数据。
+
+| 验收环境 | 覆盖内容与受控条件 | 实测结果 |
+| --- | --- | --- |
+| 本地全量检查与单测 | `npm run verify`（503 项单元测试与 172 个发布文件检查）+ `npm run package:sillytavern` | 全部通过（0 失败、0 跳过） |
+| VPS 隔离 ST `1.19.0` 实时流式与非流式 | 使用 `install.mjs --skip-deps` 安装打包产物至临时 ST（`127.0.0.1:18088`），经已安装扩展 `createFetchInterceptor` 与插件 `/generate` 实测 `gemini-4-hydrogen`（`full` / `global` / `max_tokens: 4096`）：`submit_story_output(response)` + `fetch_manuscript_reference` + 模拟历史 + `toolConfig` | 通过：流式收到 6 个增量文本帧（139 字符），`restored=true`、无工具泄漏；非流式返回完整正文（61 字符），`restored=true` |
+| VPS 隔离 ST 自定义标签截停与回归 | 同上隔离环境实测 `submit_story_output(response)` + `{ tag: "tucao", count: 1 }`，以及 `game_content(content)` 与内置 `router_emit` 流式回归 | 全部通过：在 `</tucao>` 处截停并丢弃后续标记（`vertexStopAfter="</tucao>"`）；`game_content` 与 `router_emit` 均 `restored=true` |
+| VPS 隔离环境拒绝与受控断流 | 多字段 schema（`response` + `extra`）请求；向已安装 `restoreSillyTavernResponse` 注入中途关闭的 `$.response` 部分流 | 通过：多字段被扩展跳过并报 `bypass="target-tool-schema"`；中途断流抛出 `anti_truncation_native_stream_interrupted` |
+
+未覆盖边界：本次未在浏览器页面中联合加载第三方破甲脚本实跑 UI 点击，也未单独对 `0.25.4` 独立网关与 Docker 容器执行实连测试（其通用单字段与 `toolConfig` 逻辑已由离线单元测试覆盖；GHCR 镜像随 `gateway-v0.25.4` 标签在 GitHub Actions 构建并先跑 `npm run test:docker`）。
+
 ## 网关 0.25.3 与酒馆 / TT 插件 0.22.2 稳定性与全链路回归（2026-12-02）
 
 围绕 2026-12-01 至 2026-12-02 用户反馈的控制台「1 个进行中的请求」卡死、服务端「断联」误报、用户手动停止后残留报错、直连多种压缩编码/异常断流、`gemini-4-argon` 长输出截停重复 `POST` 及 TT Carbon 地区与缓存换区问题完成修复，并在云端 VPS（`tavern-sg`，Ubuntu，Node `v24.16.0`，Docker `29.1.3`，Chromium `1255`，隔离 `SillyTavern 1.19.0`）的独立临时目录完成真实验收；所有临时目录与容器测试后均已清理，未触及生产酒馆目录。

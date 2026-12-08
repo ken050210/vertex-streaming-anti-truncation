@@ -2,6 +2,11 @@
 
 中文 | [English](CHANGELOG.md)
 
+## 网关 0.25.4 / 酒馆插件 0.22.3
+
+- **通用单字段预设正文工具兼容（网关、SillyTavern、TauriTavern、PayGo）**：[transport-tool-name.mjs](src/transport-tool-name.mjs) 不再将单字段参数名硬编码为 `content`，现支持任意单一必填字符串参数（如双马尾预设/脚本注入的 `submit_story_output` 及其必填 `response` 字段），并在 [anti-truncation.mjs](src/anti-truncation.mjs)、[vertex-text-stream.mjs](src/vertex-text-stream.mjs)、[tag-stop.mjs](src/tag-stop.mjs)、[gateway.mjs](src/gateway.mjs)、[sillytavern.mjs](src/sillytavern.mjs)、[tauritavern.mjs](src/tauritavern.mjs) 与 [paygo.js](integrations/sillytavern/paygo.js) 全链路透传动态字段名以支持原生流式分片、非流式还原与自定义标签截停。
+- **单目标 `toolConfig` 兼容**：当请求在保留其余可选工具（如 `fetch_manuscript_reference`）及模拟工具历史的同时，通过 `toolConfig.functionCallingConfig.allowedFunctionNames` 显式点名目标正文工具时，自动校验并规范化为单工具策略以保留 Vertex 原生参数流；禁用或点名其他工具时返回 `target-tool-choice`。配套新增 7 项单元测试并在隔离 `SillyTavern 1.19.0` 中完成真实 `gemini-4-hydrogen` 验收。[验收说明](docs/VALIDATION.md)
+
 ## 网关 0.25.3 / 酒馆插件 0.22.2
 
 - **独立网关 0.25.3**：修复请求中止或断流后控制台长期卡在「1 个进行中的请求」且禁用「停止网关」的问题；分词计数、WebP 编码、有界读取、`gemini-compat`、长输出续写与流式读取均已透传取消信号，`/api/status` 返回进行中请求阶段详情，控制台在 `/api/events` 失败或并发刷新时仍应用 `/api/status` 并响应页面恢复可见事件。同时为流中断日志补充 `upstreamRead`（阶段、已发送字节与底层错误码）诊断，并修复 `gemini-4-argon` 长输出续写结合标签截停及客户端重试时的重复 `POST` 问题。

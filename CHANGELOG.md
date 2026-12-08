@@ -2,6 +2,11 @@
 
 [中文](CHANGELOG.zh-CN.md) | English
 
+## Gateway 0.25.4 / SillyTavern 0.22.3
+
+- **Custom single-field preset text tools (Gateway, SillyTavern, TauriTavern, PayGo)**: [transport-tool-name.mjs](src/transport-tool-name.mjs) no longer hardcodes the single parameter name to `content` and now accepts any single required string field (such as `submit_story_output` with required `response`). The resolved `textField` now flows through [anti-truncation.mjs](src/anti-truncation.mjs), [vertex-text-stream.mjs](src/vertex-text-stream.mjs), [tag-stop.mjs](src/tag-stop.mjs), [gateway.mjs](src/gateway.mjs), [sillytavern.mjs](src/sillytavern.mjs), [tauritavern.mjs](src/tauritavern.mjs), and [paygo.js](integrations/sillytavern/paygo.js) for native argument streaming, OpenAI-compatible SSE/buffered decoding, and tag-stop clipping.
+- **Single-target `toolConfig` support**: Requests that declare auxiliary tools (e.g. `fetch_manuscript_reference`) and tool history while targeting the preset text tool via `toolConfig.functionCallingConfig.allowedFunctionNames` are normalized to preserve native Vertex argument streaming; `mode: "NONE"` or excluding the target tool bypasses with `target-tool-choice`. Covered by 7 new unit tests and live `gemini-4-hydrogen` verification on an isolated `SillyTavern 1.19.0` instance. [Validation](docs/VALIDATION.en.md)
+
 ## Gateway 0.25.3 / SillyTavern 0.22.2
 
 - **Gateway 0.25.3**: Fixed the console staying stuck on `1` active request with Stop Gateway disabled after cancellation or stalled streams. Abort signals now propagate through tokenization, WebP encoding, bounded JSON/error reading, `gemini-compat`, `vertex-long-decode`, and explicit stream reads; `/api/status` reports active request stage details, and console `refresh()` applies `/api/status` even if `/api/events` fails or races while also refreshing on `visibilitychange`. Mid-stream errors now log `upstreamRead` diagnostics (`stage`, `bytesSent`, `causeCode`), and `gemini-4-argon` long-decode + tag-stop avoids duplicate continuation `POST` calls after client abort or retry.

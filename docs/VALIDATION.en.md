@@ -2,6 +2,19 @@
 
 [中文](VALIDATION.md) | English
 
+## Gateway 0.25.4 & SillyTavern / TT 0.22.3 Custom Single-Field Preset Tool Validation (2026-12-08)
+
+Added support for preset text tools using any single required string field (such as `submit_story_output` with `response`) alongside auxiliary tools and single-target `toolConfig.functionCallingConfig.allowedFunctionNames`. Verified locally and on an isolated `SillyTavern 1.19.0` copy on cloud VPS (`tavern-sg`, Node `v24.16.0`), then removed the temporary lab directory without touching the production instance.
+
+| Environment | Scope & Controlled Conditions | Observed Result |
+| --- | --- | --- |
+| Local verification & packaging | `npm run verify` (503 unit tests + 172 release files check) and `npm run package:sillytavern` | Passed (0 failed, 0 skipped) |
+| VPS isolated ST `1.19.0` live streaming & buffered | Installed bundled package via `install.mjs --skip-deps` into an isolated ST (`127.0.0.1:18088`) and tested `gemini-4-hydrogen` (`full`, `global`, `max_tokens: 4096`) through the installed `createFetchInterceptor` and `/generate`: `submit_story_output(response)` + `fetch_manuscript_reference` + simulated tool history + `toolConfig` | Passed: streaming delivered 6 progressive text frames (139 chars) with `restored=true` and no tool leakage; buffered returned 61 chars with `restored=true` |
+| VPS isolated ST tag-stop & regressions | Same isolated instance testing `submit_story_output(response)` with `{ tag: "tucao", count: 1 }`, plus `game_content(content)` and built-in `router_emit` streaming | Passed: stopped cleanly at `</tucao>` (`vertexStopAfter="</tucao>"`) dropping trailing text; both regressions returned `restored=true` |
+| VPS rejection & controlled stream fault | Multi-field schema (`response` + `extra`) through `createFetchInterceptor`; abrupt mid-stream close on partial `$.response` into installed `restoreSillyTavernResponse` | Passed: multi-field schema bypassed with `target-tool-schema`; interrupted stream rejected with `anti_truncation_native_stream_interrupted` |
+
+Remaining untested boundaries: live browser UI testing alongside third-party preset scripts and separate live Vertex requests through the `0.25.4` standalone gateway / Docker container (covered offline by unit tests; the published GHCR workflow also runs `npm run verify` and `npm run test:docker` on tag `gateway-v0.25.4`).
+
 ## Gateway 0.25.3 & SillyTavern / TauriTavern 0.22.2 Stability & End-to-End Validation (2026-12-02)
 
 Fixed user-reported regressions from 2026-12-01 to 2026-12-02: stuck `1` active request / disabled Stop Gateway button, spurious backend disconnect warnings, stale error banners after user-initiated Stop, direct-proxy compression/teardown edge cases, duplicate Argon continuation `POST` calls after tag-stop and client retry, and TauriTavern Carbon omitted-region / `cachedContent` failover. Verified in isolated temporary directories on cloud VPS (`tavern-sg`, Ubuntu, Node `v24.16.0`, Docker `29.1.3`, Chromium `1255`, isolated `SillyTavern 1.19.0`) with all temporary artifacts cleaned up and production directories untouched.
