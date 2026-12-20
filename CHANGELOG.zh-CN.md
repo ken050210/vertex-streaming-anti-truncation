@@ -2,6 +2,12 @@
 
 中文 | [English](CHANGELOG.md)
 
+## 网关 0.25.5 / 酒馆插件 0.22.4
+
+- 网关、Docker 和酒馆扩展修复 Unicode 把 `<3` 后的多行正文误当作标签的问题。最近楼层匹配会跳过闭合标签里的同名文字，并支持同时去掉首尾空白和规范化换行。
+- 定制 SillyTavern 的「全部上下文（排除预设）」可追踪脚本重建的消息、混排正文和预设宏引用的聊天内容。修复 Izumi 改写提示后无法发送的问题，补转小猫同步数据、普通工具结果和发送前追加的文本。无法定位的消息保留原文，面板显示条数，其余消息继续转码。
+- 定制酒馆请同步更新 [来源补丁和前端扩展](docs/SILLYTAVERN.md#定制酒馆的转码范围)。[验收范围](docs/VALIDATION.md)
+
 ## 网关 0.25.4 / 酒馆插件 0.22.3
 
 - **通用单字段预设正文工具兼容（网关、SillyTavern、TauriTavern、PayGo）**：[transport-tool-name.mjs](src/transport-tool-name.mjs) 不再将单字段参数名硬编码为 `content`，现支持任意单一必填字符串参数（如双马尾预设/脚本注入的 `submit_story_output` 及其必填 `response` 字段），并在 [anti-truncation.mjs](src/anti-truncation.mjs)、[vertex-text-stream.mjs](src/vertex-text-stream.mjs)、[tag-stop.mjs](src/tag-stop.mjs)、[gateway.mjs](src/gateway.mjs)、[sillytavern.mjs](src/sillytavern.mjs)、[tauritavern.mjs](src/tauritavern.mjs) 与 [paygo.js](integrations/sillytavern/paygo.js) 全链路透传动态字段名以支持原生流式分片、非流式还原与自定义标签截停。

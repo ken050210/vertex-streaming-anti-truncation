@@ -2,6 +2,12 @@
 
 [中文](CHANGELOG.zh-CN.md) | English
 
+## Gateway 0.25.5 / SillyTavern plugin 0.22.4
+
+- The gateway, Docker image and Tavern extensions now encode multiline text following a stray `<3`. Recent-message matching skips copies inside closing tags and handles trimming together with newline normalization.
+- Customized SillyTavern can track text through message reconstruction, mixed templates and chat macros when excluding presets. Izumi prompt rewrites no longer block sending. The extension also handles Meow context updates, tool results and late additions. If a message remains ambiguous, the panel reports it and the extension sends that message unchanged while encoding the others.
+- Update the [host patches and frontend extension](docs/SILLYTAVERN.md#定制酒馆的转码范围) together on customized installations. [Validation](docs/VALIDATION.en.md)
+
 ## Gateway 0.25.4 / SillyTavern 0.22.3
 
 - **Custom single-field preset text tools (Gateway, SillyTavern, TauriTavern, PayGo)**: [transport-tool-name.mjs](src/transport-tool-name.mjs) no longer hardcodes the single parameter name to `content` and now accepts any single required string field (such as `submit_story_output` with required `response`). The resolved `textField` now flows through [anti-truncation.mjs](src/anti-truncation.mjs), [vertex-text-stream.mjs](src/vertex-text-stream.mjs), [tag-stop.mjs](src/tag-stop.mjs), [gateway.mjs](src/gateway.mjs), [sillytavern.mjs](src/sillytavern.mjs), [tauritavern.mjs](src/tauritavern.mjs), and [paygo.js](integrations/sillytavern/paygo.js) for native argument streaming, OpenAI-compatible SSE/buffered decoding, and tag-stop clipping.

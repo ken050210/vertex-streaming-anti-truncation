@@ -2,6 +2,12 @@
 
 [中文](VALIDATION.md) | English
 
+## Gateway 0.25.5 and SillyTavern 0.22.4 input encoding (2026-12-20)
+
+- In an isolated customized SillyTavern instance, Izumi 1029 with the transport tool removed previously blocked first sends, regeneration and continuation after rewriting prompts. All three now encoded the test text and preserved the preset marker. Automatic selection chose GBK and a live `gemini-4-argon` request returned the expected “飞鸟” with a normal stop. Regeneration and continuation used controlled replies after inspecting outgoing requests.
+- The same frontend assembled requests with scripts off and on for 99 preset files. With scripts on, Unicode encoded all 667 occurrences of synthetic test phrases present in the requests and preserved the preset marker. Automatic selection was sampled on 17 files. Batch tests used fixed assembly costs and intercepted model calls and external downloads. They did not cover remote modules, context eviction or live databases.
+- Shared encoder regressions cover multiline tag recognition, closing tags that repeat message text, whitespace and CRLF normalization. Preset tracking requires host patches in customized SillyTavern.
+
 ## Gateway 0.25.4 & SillyTavern / TT 0.22.3 Custom Single-Field Preset Tool Validation (2026-12-08)
 
 Added support for preset text tools using any single required string field (such as `submit_story_output` with `response`) alongside auxiliary tools and single-target `toolConfig.functionCallingConfig.allowedFunctionNames`. Verified locally and on an isolated `SillyTavern 1.19.0` copy on cloud VPS (`tavern-sg`, Node `v24.16.0`), then removed the temporary lab directory without touching the production instance.
