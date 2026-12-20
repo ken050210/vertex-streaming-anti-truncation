@@ -54,7 +54,7 @@
      // This is the prompt order defined by the user
      const prompts = promptManager.getPromptCollection(type);
 +    const trackPreset = vertexChatFloorInput.enabled?.() && vertexChatFloorInput.excludesPreset?.();
-+    if (trackPreset) for (const p of prompts.collection) p.presetInput = true;
++    if (trackPreset) for (const p of prompts.collection) p.presetInput = vertexChatFloorInput.presetPrompt?.(p.content, promptManager.getPromptById(p.identifier)?.content, macro => substituteParams(macro)) ?? true;
 +
 +    const resolveNames = literal => literal.replace(/\{\{(?:char|user)\}\}/gi, name => substituteParams(name));
  
@@ -105,7 +105,7 @@
  
      window.__meowTiming?.mark(40);
 -    if (vertexChatFloorInput.enabled?.()) await vertexChatFloorInput.apply(generate_data, signal);
-+    if (vertexChatFloorInput.enabled?.()) await vertexChatFloorInput.apply(generate_data, signal, beforeBudget);
++    if (vertexChatFloorInput.enabled?.()) await vertexChatFloorInput.apply(generate_data, signal, beforeBudget, messages);
      const googleUsage = beginGoogleUsage(type, generate_data);
      const generate_url = '/api/backends/chat-completions/generate';
 @@ -3937,6 +3967,8 @@

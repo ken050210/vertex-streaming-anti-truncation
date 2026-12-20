@@ -1,7 +1,7 @@
-import { prepareUnicodeInput } from "./unicode-input.mjs";
+import { prepareUnicodeInput, protectedInput } from "./unicode-input.mjs";
 
 const envelopes = /(<vat-reading>[\s\S]*?<\/vat-reading>|<vat-encoded>[\s\S]*?<\/vat-encoded>)/g;
-const literals = /<[^<>\n]*>|⟦U:[0-9a-fA-F\s]+⟧|\{\{[^{}\n]*\}\}/g;
+const literals = new RegExp(protectedInput.source + "|\\{\\{[^{}\\n]*\\}\\}", "g");
 const protectedText = new RegExp(envelopes.source + "|" + literals.source, "g");
 const tokens = new RegExp(literals.source + "|[\\\\{}]|\\p{Script=Han}+", "gu");
 const alternateGuide = "每段连续汉字从首字起隔字写成字面量 Unicode 转义（反斜杠、u、四位十六进制数），原字与转义按顺序连读。两个反斜杠表示一个原文反斜杠。";
@@ -75,7 +75,7 @@ export function inputEncodingMode(value) {
   return /^(optimized|alternate|table|gbk)(?:-(recent|all))?$/.exec(value);
 }
 
-export async function prepareEncodedInput(input, scope, limitBytes, method, countTokens, signal) {
+export async function prepareEncodedInput(input, scope, limitBytes, method, countTokens, signal, onCodec) {
   const frequencies = new Map(), candidates = [];
   let sizeError, unchanged;
   // The alternate pass also collects character frequencies for the table.
@@ -89,7 +89,7 @@ export async function prepareEncodedInput(input, scope, limitBytes, method, coun
     try {
       const { payload, metadata, fields } = prepareUnicodeInput(input, scope, limitBytes, codec);
       if (method === "table" && format === "alternate") continue;
-      if (fields.length) candidates.push({ payload, metadata: { ...metadata, format } });
+      if (fields.length) candidates.push({ payload, metadata: { ...metadata, format }, codec });
       else unchanged = { payload, metadata };
     } catch (error) {
       if (error.code !== "unicode_input_too_large") throw error;
@@ -124,5 +124,6 @@ export async function prepareEncodedInput(input, scope, limitBytes, method, coun
     }
     selection = "gemma";
   }
+  onCodec?.(selected.codec);
   return { payload: selected.payload, metadata: { ...selected.metadata, selection } };
 }

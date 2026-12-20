@@ -4,8 +4,8 @@
      historyCoverage?.measure(generate_data.messages, applied?.ranges, applied?.removedFloors, applied);
  
      window.__meowTiming?.mark(40);
--    if (vertexChatFloorInput.enabled?.()) await vertexChatFloorInput.apply(generate_data, signal, beforeBudget);
-+    const encodingChoice = vertexChatFloorInput.enabled?.() ? await vertexChatFloorInput.apply(generate_data, signal, beforeBudget) : undefined;
+-    if (vertexChatFloorInput.enabled?.()) await vertexChatFloorInput.apply(generate_data, signal, beforeBudget, messages);
++    const encodingChoice = vertexChatFloorInput.enabled?.() ? await vertexChatFloorInput.apply(generate_data, signal, beforeBudget, messages) : undefined;
      const googleUsage = beginGoogleUsage(type, generate_data);
      const generate_url = '/api/backends/chat-completions/generate';
      window.__meowTiming?.event("requestReady",stream,generate_data.messages?.length);

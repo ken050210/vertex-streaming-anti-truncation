@@ -47,7 +47,7 @@ for (const scope of ["chat", "except-preset"]) {
       assert.equal(body.messages[0].content, "<advice>⟦U:63A8 95E8⟧</advice>\n⟦U:5F00 573A⟧");
       assert.equal(body.messages[1].content, scope === "chat" ? "⟦U:7EE7 7EED⟧" : replacement);
     }
-    assert.equal(first.messages[2].content, "换楼");
+    assert.equal(first.messages[2].content, scope === "chat" ? "换楼" : "⟦U:6362 697C⟧");
     assert.equal(chat[0].mes, moved);
   });
 }

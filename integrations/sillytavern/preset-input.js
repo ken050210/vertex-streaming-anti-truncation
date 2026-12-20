@@ -1,9 +1,34 @@
 export const presetFormat = mode => /^(unicode|optimized|alternate|table|gbk)-except-preset$/.exec(mode)?.[1];
 
-// A prompt produced by the preset stays a single source, even if its macros
-// expand to a player's exact text. Native slots can contain both kinds of text.
+// Ranges refer to UTF-16 offsets in the rendered prompt.
 export function presetRanges(value, mark) {
   return mark === true ? [[0, value.length]] : mark || [];
+}
+
+// Resolve only read-only content macros. Replaying the entire prompt would
+// rerun random choices and variable assignments. Identical preset literals
+// are distinguished by their position in the unexpanded template.
+export function presetPrompt(value, template, resolve) {
+  if (!template || !value) return true;
+  const slots = [...template.matchAll(/\{\{\s*(?:last(?:User|Char)?Message|description|personality|scenario|persona|mesExamples)\s*\}\}/gi)];
+  if (!slots.length) return true;
+  let cursor = 0, offset = 0;
+  const ranges = [];
+  for (const { index, 0: macro } of slots) {
+    const text = resolve(macro);
+    const literal = template.slice(offset, index);
+    offset = index + macro.length;
+    if (!text || text === macro) continue;
+    const expected = cursor + literal.length;
+    let start = value.indexOf(text, cursor);
+    if (value.startsWith(literal + text, cursor)) start = expected;
+    else if (start < 0 || value.indexOf(text, start + 1) >= 0) continue;
+    if (cursor < start) ranges.push([cursor, start]);
+    cursor = start + text.length;
+  }
+  if (!cursor) return true;
+  if (cursor < value.length) ranges.push([cursor, value.length]);
+  return ranges.length ? ranges : false;
 }
 
 export function formattedSlot(value, slot, template, placeholder, protectSlot = false, resolveLiteral) {
@@ -19,6 +44,13 @@ export function formattedSlot(value, slot, template, placeholder, protectSlot = 
   // text. Additional macro expansion can change boundaries in the rendered prompt.
   if (literals.join(slot) !== value) {
     if (literals.length === 2 && !literals[0] && !literals[1]) return protectSlot;
+    if (literals.length === 2 && slot) {
+      const start = value.indexOf(slot);
+      if (start >= 0 && value.indexOf(slot, start + 1) < 0) {
+        const end = start + slot.length;
+        return protectSlot ? [[start, end]] : [[0, start], [end, value.length]].filter(([a, b]) => b > a);
+      }
+    }
     return "unknown";
   }
   const ranges = [];
@@ -31,6 +63,21 @@ export function formattedSlot(value, slot, template, placeholder, protectSlot = 
     offset += slot.length;
   }
   return ranges.length ? ranges : false;
+}
+
+// Keep JSON keys, numeric precision, escaping outside changed strings and media
+// references intact. Plain tool output is a single piece of model-facing text.
+export function toolText(value) {
+  if (/^(?:https?:|data:|gs:)/i.test(value)) return [];
+  if (!/^\s*[[{"]/.test(value)) return [{ start: 0, text: value }];
+  try { JSON.parse(value); } catch { return [{ start: 0, text: value }]; }
+  const parts = [];
+  for (const match of value.matchAll(/"(?:[^"\\]|\\.)*"(\s*:)?/g)) {
+    if (match[1]) continue;
+    const text = JSON.parse(match[0]);
+    if (text && !/^(?:https?:|data:|gs:)/i.test(text)) parts.push({ start: match.index, length: match[0].length, text });
+  }
+  return parts;
 }
 
 export function depthPresetRanges(prompts, joined) {

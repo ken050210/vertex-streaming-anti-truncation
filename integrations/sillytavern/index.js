@@ -37,7 +37,7 @@ function onEncodingChoice(format, scope) {
 }
 installChatFloorInput(chatFloorBridge, { settings, onEncodingChoice, context: () => SillyTavern.getContext(), report: result => {
   if (floorReceipt) floorReceipt.textContent = result.error ? (errors[result.error] || result.error)
-    : result.excludePreset ? `本次转码 ${result.matchedMessages} 条；整条保留的预设 ${result.excluded} 条，混排 ${result.mixed} 条。${result.unknown ? " 另有 " + result.unknown + " 条来源未确认，按原文发送。" : ""}`
+    : result.excludePreset ? `本次转码 ${result.matchedMessages} 条；整条保留的预设 ${result.excluded} 条，混排 ${result.mixed} 条。${result.unknown ? " 另有 " + result.unknown + " 条来源不明，已保留原文。" : ""}`
     : `本次识别 ${result.selected} 条聊天消息，已转码 ${result.matchedMessages} 条；数据库 ${result.databaseParts || 0} 段。${result.format ? " 格式：" + result.format : ""}`;
 } });
 let diagnostics;
@@ -388,7 +388,7 @@ function installTransport(compat) {
   const previous = window.fetch.bind(window);
   let transport;
   window.fetch = (input, init) => {
-    init = chatFloorBridge?.finishFetch?.(input, init) ?? init;
+    init = chatFloorBridge?.finishFetch?.(input, init, compat) ?? init;
     const meowActive = context.extensionSettings?.[PLUGIN_ID]?.meowCompat === true && mode() !== "off";
     if (!transport || meowActive !== compat) return previous(input, init);
     const processor = compat && SillyTavern.getContext().streamingProcessor;

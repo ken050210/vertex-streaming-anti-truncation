@@ -13,10 +13,13 @@ export function unicodeInputLogFields(value) {
     occurrences: counter(value.occurrences) } };
 }
 
+export const protectedInput = /<[^<>\r\n]*>|⟦U:[0-9a-fA-F\s]+⟧/g;
+const protectedParts = new RegExp("(" + protectedInput.source + ")", "g");
+
 export function encodeUnicodeText(value) {
   let count = 0;
-  const encoded = String(value ?? "").split(/(<[^>]*>|⟦U:[0-9a-fA-F\s]+⟧)/g).map(part => {
-    if (!part || /^<[^>]*>$/.test(part) || /^⟦U:/.test(part)) return part;
+  const encoded = String(value ?? "").split(protectedParts).map((part, index) => {
+    if (!part || index % 2) return part;
     let result = "", codes = [];
     const flush = () => { if (codes.length) result += `⟦U:${codes.join(" ")}⟧`; codes = []; };
     for (const character of part) {
@@ -55,11 +58,20 @@ export function prepareUnicodeInput(input, enabled, limitBytes, codec) {
   }
   const floor = all ? "" : source.user_floor;
   // Longest form first, so at one position the original wins over its trimmed copy.
-  const floorVariants = floor => [...new Set([floor, floor.trim(), floor.replace(/\r\n?/g, "\n")].filter(Boolean))]
+  const floorVariants = floor => [...new Set([floor, floor.trim(), floor.replace(/\r\n?/g, "\n"), floor.trim().replace(/\r\n?/g, "\n")].filter(Boolean))]
     .map(text => ({ text, encoded: encode(text) })).filter(variant => variant.encoded.count)
     .sort((left, right) => right.text.length - left.text.length);
   const userVariants = floorVariants(floor);
   const aiMatches = new Map();
+  const protectedText = codec?.protectedText ?? protectedInput;
+  function protectedMatches(value) {
+    const spans = [...value.matchAll(protectedText)].map(match => [match.index, match.index + match[0].length]);
+    return (at, length) => {
+      let low = 0, high = spans.length;
+      while (low < high) { const mid = (low + high) >> 1; if (spans[mid][0] <= at) low = mid + 1; else high = mid; }
+      return low > 0 && at + length <= spans[low - 1][1];
+    };
+  }
   if (recent) {
     // Presets may put several floors in one message. Walk the outgoing text backwards
     // so equal replies in older history don't get encoded along with the selected two.
@@ -76,10 +88,15 @@ export function prepareUnicodeInput(input, enabled, limitBytes, codec) {
           const value = typeof part === "string" ? part : part?.type === "text" ? part.text : null;
           if (typeof value !== "string") continue;
           const stop = i === lastMessage && j === lastPart ? end : value.length;
-          let match;
+          let match, isProtected;
           for (const variant of variants) {
             if (variant.text.length > stop) continue;
-            const at = value.lastIndexOf(variant.text, stop - variant.text.length);
+            let at = value.lastIndexOf(variant.text, stop - variant.text.length);
+            if (at < 0) continue;
+            isProtected ??= protectedMatches(value);
+            while (at >= 0 && isProtected(at, variant.text.length)) {
+              at = at ? value.lastIndexOf(variant.text, at - 1) : -1;
+            }
             if (at >= 0 && (!match || at + variant.text.length > match.at + match.text.length)) match = { ...variant, at };
           }
           if (!match) continue;
@@ -109,13 +126,7 @@ export function prepareUnicodeInput(input, enabled, limitBytes, codec) {
       return encoded.text;
     }
     if (!variants.some(variant => value.includes(variant.text))) return value;
-    const protectedText = codec?.protectedText ?? /<[^<>\n]*>|⟦U:[0-9a-fA-F\s]+⟧/g;
-    const spans = [...value.matchAll(protectedText)].map(match => [match.index, match.index + match[0].length]);
-    const isProtected = (at, length) => {
-      let low = 0, high = spans.length;
-      while (low < high) { const mid = (low + high) >> 1; if (spans[mid][0] <= at) low = mid + 1; else high = mid; }
-      return low > 0 && at + length <= spans[low - 1][1];
-    };
+    const isProtected = protectedMatches(value);
     const find = (variant, from) => {
       if (variant.at !== undefined) return variant.at >= from && !isProtected(variant.at, variant.text.length) ? variant.at : -1;
       let at = value.indexOf(variant.text, from);

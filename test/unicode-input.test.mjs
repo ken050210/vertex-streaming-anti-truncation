@@ -119,3 +119,11 @@ test("missing/malformed floor errors locally, disabled models strip metadata, ex
   assert.deepEqual(unicodeInputLogFields({ reason: "private", encodedCharacters: "secret", content: "secret" }),
     { unicodeInput: { mode: "compact", reason: "unknown", method: "chat-floor-match", encodedCharacters: 0, matchedMessages: 0, occurrences: 0 } });
 });
+
+test("recent AI matches skip a later closing tag and combine CRLF normalization with trimming", () => {
+  const { payload } = prepareUnicodeInput({
+    messages: [{ role: "assistant", content: "<离开>离开</离开>" }, { role: "user", content: "甲\n乙" }],
+    router_unicode_input: { user_floor: " 甲\r\n乙 ", ai_floors: ["离开"] },
+  }, "recent", 65536);
+  assert.deepEqual(payload.messages.map(m => m.content), ["<离开>⟦U:79BB 5F00⟧</离开>", "⟦U:7532⟧\n⟦U:4E59⟧"]);
+});
