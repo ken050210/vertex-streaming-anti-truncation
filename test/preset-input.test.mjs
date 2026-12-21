@@ -103,6 +103,69 @@ test("Izumi edits preset text and moves an action into a rewritten assistant pro
   assert.equal(reports[0].unknown, 0);
 });
 
+test("Izumi late transfer and regenerate send the same lastUserMessage instructions", async () => {
+  const host = { presetVersion: 1 }, reports = [];
+  const chat = [{ is_user: false, mes: "开场" }, { is_user: true, mes: "小船" }];
+  installChatFloorInput(host, { settings: () => ({ unicodeInput: "unicode-except-preset" }),
+    context: () => ({ chat }), report: r => reports.push(r) });
+  for (const retry of [false, true]) {
+    const input = chat[1].mes;
+    const messages = [{ role: "assistant", content: chat[0].mes }, { role: "user", content: input },
+      { role: "system", content: "输入：" + input }, { role: "system", content: "角色：小船" }];
+    host.bind(messages, [{ floor: 0 }, { floor: 1 },
+      { preset: host.presetPrompt(messages[2].content, "输入：{{lastUserMessage}}", () => input) },
+      { preset: host.presetPrompt(messages[3].content, "角色：{{description}}", () => "小船") }]);
+    if (!retry) {
+      chat[0].mes = "<advice>小船</advice>开场";
+      chat[1].extra = { izumi_advice: { version: 1, text: input, assistantId: 0, replacementText: "继续" } };
+      chat[1].mes = messages[1].content = "继续";
+      messages[2].content = "输入：纸\u200b船";
+    }
+    messages[0].content = "<advice>纸船</advice>开场";
+    const body = { chat_completion_source: "vertexai", messages };
+    await host.apply(body);
+    assert.deepEqual(body.messages.map(m => m.content), ["<advice>⟦U:7EB8 8239⟧</advice>⟦U:5F00 573A⟧",
+      "继续", "输入：继续", "角色：⟦U:5C0F 8239⟧"]);
+    assert.equal(reports.at(-1).unknown, 0);
+  }
+});
+
+test("Izumi reconciles the actual input slot even if the same word appears in preset prose", async () => {
+  const host = { presetVersion: 1 };
+  const chat = [{ is_user: false, mes: "开场" }, { is_user: true, mes: "输入" }];
+  installChatFloorInput(host, { settings: () => ({ unicodeInput: "unicode-except-preset" }),
+    context: () => ({ chat }), report() {} });
+  const messages = [{ role: "assistant", content: "开场" }, { role: "user", content: "输入" },
+    { role: "system", content: "上次的用户输入：输入" }];
+  host.bind(messages, [{ floor: 0 }, { floor: 1 },
+    { preset: host.presetPrompt(messages[2].content, "上次的用户输入：{{lastUserMessage}}", () => "输入") }]);
+  chat[1].extra = { izumi_advice: { version: 1, text: "输入", assistantId: 0, replacementText: "继续" } };
+  chat[1].mes = messages[1].content = "继续";
+  messages[0].content = "<advice>输入</advice>开场";
+  messages[2].content = "上次的用\u200b户输入：输入";
+  const body = { chat_completion_source: "vertexai", messages };
+  await host.apply(body);
+  assert.equal(body.messages[2].content, "上次的用\u200b户输入：继续");
+  assert.match(body.messages[0].content, /<advice>⟦U:8F93 5165⟧<\/advice>/);
+});
+
+test("a retained earlier advice must not replace only the prefix of the current action", async () => {
+  const host = { presetVersion: 1 };
+  const chat = [{ is_user: false, mes: "<advice>看</advice>开场" }, { is_user: true, mes: "看湖面" }];
+  installChatFloorInput(host, { settings: () => ({ unicodeInput: "unicode-except-preset" }),
+    context: () => ({ chat }), report() {} });
+  const messages = [{ role: "assistant", content: chat[0].mes }, { role: "user", content: chat[1].mes },
+    { role: "system", content: "输入：看湖面。" }];
+  host.bind(messages, [{ floor: 0 }, { floor: 1 },
+    { preset: host.presetPrompt(messages[2].content, "输入：{{lastUserMessage}}。", () => "看湖面") }]);
+  chat[1].extra = { izumi_advice: { version: 1, text: "看湖面", assistantId: 0, replacementText: "继续" } };
+  chat[1].mes = messages[1].content = "继续";
+  messages[0].content += "<advice>看湖面</advice>";
+  const body = { chat_completion_source: "vertexai", messages };
+  await host.apply(body);
+  assert.equal(body.messages[2].content, "输入：继续。");
+});
+
 test("merged prompts relocate repeated player slots after unrelated template edits", async () => {
   const host = presetHost();
   const messages = [{ role: "system", content: "头甲中甲尾" }];

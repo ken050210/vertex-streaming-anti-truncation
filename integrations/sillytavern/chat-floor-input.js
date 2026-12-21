@@ -41,14 +41,24 @@ function recoverOrigins(messages, bound, beforeBudget) {
 
 // Locate in the rendered string but always slice the actual outgoing text.
 // Izumi inserts zero-width spaces inside both prompts and native slots.
-function locateText(value, needle) {
+function locateText(value, needle, prefix) {
   if (!needle) return;
-  const start = value.indexOf(needle);
-  if (start >= 0) return value.indexOf(needle, start + 1) < 0 ? [start, start + needle.length] : undefined;
+  if (prefix === undefined) {
+    const start = value.indexOf(needle);
+    if (start >= 0) return value.indexOf(needle, start + 1) < 0 ? [start, start + needle.length] : undefined;
+  }
   const visible = visibleText(value), target = visibleText(needle);
-  if (!target || visible === value && target === needle) return;
-  const at = visible.indexOf(target);
-  if (at < 0 || visible.indexOf(target, at + 1) >= 0) return;
+  if (!target) return;
+  let at;
+  if (prefix !== undefined) {
+    const before = visibleText(prefix);
+    if (!visible.startsWith(before + target)) return;
+    at = before.length;
+  } else {
+    at = visible.indexOf(target);
+    if (at < 0 || visible.indexOf(target, at + 1) >= 0) return;
+  }
+  if (visible === value) return [at, at + target.length];
   let left, pos = 0;
   for (let i = 0; i < value.length; i++) {
     if (!visibleText(value[i])) continue;
@@ -215,12 +225,34 @@ function replaceDatabaseBlocks(value, replacements) {
   return result;
 }
 
+// Izumi can commit the transfer after Tavern expanded lastUserMessage. Only
+// reconcile a confirmed transfer, never a matching literal or another slot.
+function transferredPrompt(origin, content, transfer) {
+  const [slot, extra] = allowedText(origin.content, origin.protected);
+  if (!slot || extra || typeof content !== "string") return;
+  const { text, replacementText } = transfer;
+  if (slot.text !== text && slot.text !== replacementText) return;
+  if (slot.text === replacementText) return content;
+  const range = locateText(content, transfer.action, origin.content.slice(0, slot.start));
+  if (range) return content.slice(0, range[0]) + replacementText + content.slice(range[1]);
+}
+
 export function installChatFloorInput(bridge, { settings, context, report, onEncodingChoice }) {
   if (!bridge) return;
   const syncInputs = new WeakMap();
   const snapshots = new WeakMap();
   bridge.excludesPreset = () => bridge.presetVersion === 1 && Boolean(presetFormat(settings().unicodeInput));
-  Object.assign(bridge, { presetPrompt, presetRanges, formattedSlot, depthPresetRanges });
+  const userPrompts = new WeakSet();
+  Object.assign(bridge, { presetRanges, formattedSlot, depthPresetRanges });
+  bridge.presetPrompt = (value, template, resolve) => {
+    const macros = [];
+    const mark = presetPrompt(value, template, macro => {
+      macros.push(macro);
+      return resolve(macro);
+    });
+    if (macros.length === 1 && /^\{\{\s*lastUserMessage\s*\}\}$/i.test(macros[0]) && Array.isArray(mark)) userPrompts.add(mark);
+    return mark;
+  };
   bridge.enabled = () => context().chatCompletionSettings?.chat_completion_source === "vertexai" && (Boolean(chatFloorFormat(settings().unicodeInput)) || bridge.excludesPreset());
   bridge.beginDatabase = async () => {
     const owns = await globalThis.acuHistoryBudget?.databaseInputOwner?.();
@@ -259,6 +291,21 @@ export function installChatFloorInput(bridge, { settings, context, report, onEnc
     const syncMarker = current && "<<<|catgodml|setLastMessage:" + current + ">>>";
     const meowSync = signal && syncMarker && body.messages.some(m => m.content === syncMarker);
     const origins = exclude && recoverOrigins(body.messages, bound, beforeBudget);
+    const receipt = playerRow?.extra?.izumi_advice;
+    let transfer;
+    if (exclude && receipt?.version === 1 && Number.isInteger(receipt.assistantId) && receipt.text &&
+        receipt.replacementText && current === receipt.replacementText && receipt.text !== current &&
+        origins.some((o, i) => o?.floor?.row === playerRow && outgoing[i].content === current)) {
+      const index = origins.findIndex(o => o?.floor?.role === "assistant" && o.floor.number === receipt.assistantId);
+      const value = outgoing[index]?.content;
+      if (typeof value === "string") {
+        // Tail insertion can retain earlier advice. A single action may also
+        // have been rewritten by Izumi's input filters.
+        const actions = Array.from(visibleText(value).matchAll(/<advice>([\s\S]*?)<\/advice>/g), m => m[1]);
+        const action = actions.length === 1 ? actions[0] : actions.find(t => t === visibleText(receipt.text));
+        if (action) transfer = { ...receipt, action };
+      }
+    }
     let excluded = 0, mixed = 0, unknown = 0;
     function databasePart(text) {
       if (!dbParts.has(text)) dbParts.set(text, messages.push({ role: "system", content: text }) - 1);
@@ -269,6 +316,14 @@ export function installChatFloorInput(bridge, { settings, context, report, onEnc
         if (!["system", "developer", "assistant", "user", "tool"].includes(message?.role) || !message.content) return;
         if (meowSync && message.content === syncMarker) return;
         const origin = origins[index], floor = origin?.floor;
+        if (transfer && userPrompts.has(origin?.protected)) {
+          const content = transferredPrompt(origin, message.content, transfer);
+          if (content !== undefined) {
+            outgoing[index] = { ...message, content };
+            excluded++;
+            return;
+          }
+        }
         const protect = protection(origin, message.content, playerRow?.extra?.izumi_advice?.text ?? current);
         if (protect === true) { excluded++; return; }
         if (protect === "unknown") { unknown++; return; }
