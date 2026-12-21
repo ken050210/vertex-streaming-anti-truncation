@@ -2,6 +2,11 @@
 
 [中文](VALIDATION.md) | English
 
+## SillyTavern 0.22.5 and Gateway 0.25.6 (2026-12-21)
+
+- In an isolated customized host with Izumi 1029 and automatic encoding, two `{{lastUserMessage}}` slots could keep the player input on first send and encode the continuation instruction on regenerate. After the fix, all eight outgoing requests across four rounds preserved both instructions and encoded the action. Controlled replies covered short inputs matching preset text and restored serialized history.
+- Before the additional short-input and multiple-tag fixes, one live `gemini-4-argon` send and one regeneration both returned paired `IzumiEnd` tags. Automated tests also cover retained advice tags. Output length can still vary.
+
 ## Gateway 0.25.5 and SillyTavern 0.22.4 input encoding (2026-12-20)
 
 - In an isolated customized SillyTavern instance, Izumi 1029 with the transport tool removed previously blocked first sends, regeneration and continuation after rewriting prompts. All three now encoded the test text and preserved the preset marker. Automatic selection chose GBK and a live `gemini-4-argon` request returned the expected “飞鸟” with a normal stop. Regeneration and continuation used controlled replies after inspecting outgoing requests.

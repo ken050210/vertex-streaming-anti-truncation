@@ -2,6 +2,11 @@
 
 [中文](CHANGELOG.zh-CN.md) | English
 
+## Gateway 0.25.6 / SillyTavern 0.22.5
+
+- With preset exclusion enabled on customized SillyTavern hosts, the extension preserves Izumi continuation instructions on both send and regenerate while encoding the player action in `<advice>`. Short inputs that repeat preset wording and earlier advice tags no longer confuse the match.
+- Gateway and Docker share the release version. Gateway request handling is unchanged. [Validation](docs/VALIDATION.en.md)
+
 ## Gateway 0.25.5 / SillyTavern plugin 0.22.4
 
 - The gateway, Docker image and Tavern extensions now encode multiline text following a stray `<3`. Recent-message matching skips copies inside closing tags and handles trimming together with newline normalization.
